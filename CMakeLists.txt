@@ -73,9 +73,19 @@ MACRO(SUBDIRLIST result curdir)
   SET(${result} ${dirlist})
 ENDMACRO()
 
+enable_testing()
+
+# The sapf engine, before the projects: sapf_tilde links it, and sapf_code's vocabulary test runs it.
+add_subdirectory(source/projects/sapf sapf)
+
+# mx-code (vendored at mx-code-adapters' pinned commit): the editor that sapf_code builds on.
+set(MAX_SDK_BASE ${CMAKE_CURRENT_SOURCE_DIR}/source/max-sdk-base)
+add_subdirectory(source/thirdparty/mx-code mx-code)
+
 # Generate a project for every folder in the "source/category" folder
-# Exclude "sapf" as it's included as a dependency by sapf_tilde
+# Skip "sapf" (added above) and "thirdparty" (dependencies, not projects)
 SUBDIRLIST(CATEGORY_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/source)
+list(REMOVE_ITEM CATEGORY_DIRS thirdparty)
 foreach (cat_dir ${CATEGORY_DIRS})
   SUBDIRLIST(PROJECT_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/source/${cat_dir})
   foreach (project_dir ${PROJECT_DIRS})

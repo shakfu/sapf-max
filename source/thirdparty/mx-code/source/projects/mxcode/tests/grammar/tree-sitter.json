@@ -1,0 +1,4 @@
+{
+  "grammars": [{ "name": "mini", "scope": "source.mini", "path": ".", "file-types": ["mini"] }],
+  "metadata": { "version": "0.1.0", "license": "MIT", "description": "test grammar for mx-code" }
+}

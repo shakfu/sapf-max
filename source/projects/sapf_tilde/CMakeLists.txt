@@ -17,8 +17,10 @@ endif()
 set(CMAKE_CXX_FLAGS_DEBUG "-g")
 set(CMAKE_CXX_FLAGS_RELEASE "-O3")
 
-# Build the local SAPF library
-add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../sapf ${CMAKE_CURRENT_BINARY_DIR}/sapf)
+# Build the local SAPF library, unless the root project already added it
+if (NOT TARGET sapf_engine)
+	add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../sapf ${CMAKE_CURRENT_BINARY_DIR}/sapf)
+endif ()
 
 # Create the Max external
 add_library(
@@ -48,6 +50,7 @@ target_include_directories(
 	PUBLIC
 	${CMAKE_CURRENT_SOURCE_DIR}
 	${CMAKE_CURRENT_SOURCE_DIR}/../sapf/include
+	${CMAKE_CURRENT_SOURCE_DIR}/../sapf_repl # sapf_repl_abi.h
 )
 
 target_compile_definitions(

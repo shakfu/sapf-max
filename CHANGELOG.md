@@ -5,6 +5,12 @@ All notable changes to the sapf~ Max external will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- `[sapf_code]`, a code editor for `[sapf~]` built on mx-code: SAPF highlighting from `tree-sitter-sapf`, completion and status-bar help from sapf's own word table, paragraph evaluation. A test fails when `vocab/sapf_words.inc` lags the engine or the prelude.
+- `code <text>` message: compiles one symbol unchanged. Plain messages lose code, because Max splits them at `;` and `,` and handles quotes itself.
+- `make test`.
+- Help patchers `help/sapf_code.maxhelp` and `help/sapf_repl.maxhelp`.
+- `[sapf_repl]`, a console for `[sapf~]` on mx-code's console box. It links to a `[sapf~]` by name, not by patch cord, so output, errors and the stack go to its transcript rather than the Max console. Return submits once brackets and strings close, as sapf's lexer reads them. `source/thirdparty/mx-code` is a copy of mx-code `21314b1`, which adds the console library.
+- `@name` attribute on `[sapf~]`, fixed at creation, and the hidden methods `repl_abi`, `repl_run`, `repl_interrupt` that `[sapf_repl]` calls (`sapf_repl_abi.h`). A name over a patch cord, because a cord would carry only Max messages: the console needs a return status, captured output and an interrupt from another thread.
 - **Audio input support**: New `adc` and `adcn` primitives to read audio from Max inlet
   - `0 adc` - Read from first input channel (returns signal)
   - `1 adc` - Read from second input channel

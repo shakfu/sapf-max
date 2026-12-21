@@ -1,0 +1,75 @@
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            name: macos
+            # Universal: the package also runs on Intel Macs.
+            cmake_args: '"-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"'
+          - os: windows-latest
+            name: windows
+            cmake_args: ""
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release ${{ matrix.cmake_args }}
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Test
+        working-directory: build
+        run: ctest -C Release --output-on-failure
+
+      # A tar keeps the file modes of the .mxo bundles; artifact uploads drop them.
+      - name: Archive externals
+        run: tar -cf externals.tar externals
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: externals-${{ matrix.name }}
+          path: externals.tar
+
+  # The Max package: macOS and Windows externals side by side, plus help and docs.
+  package:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: externals-*
+          path: dist
+
+      - name: Assemble
+        run: |
+          mkdir -p pkg/mx-code
+          for t in dist/externals-*/externals.tar; do tar -xf "$t" -C pkg/mx-code; done
+          cp -R help README.md LICENSE pkg/mx-code/
+          (cd pkg && zip -qry ../mx-code.zip mx-code)
+          unzip -l mx-code.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mx-code
+          path: mx-code.zip

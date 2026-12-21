@@ -29,7 +29,7 @@ Requires macOS and the Max SDK.
 make
 ```
 
-The external will be built to `externals/sapf~.mxo`.
+The externals are built to `externals/sapf~.mxo`, `externals/sapf_code.mxo` and `externals/sapf_repl.mxo`. `make test` builds them and runs the tests.
 
 ## Installation
 
@@ -66,6 +66,7 @@ Arguments: `[sapf~ num_outputs num_inputs]` (both 1-8, default 2)
 | `outputs` | int (read-only) | Number of output channels |
 | `verbose` | bool | Enable verbose debug output |
 | `blocksize` | int | SAPF engine block size, a multiple of 128 (default 256). Set it at creation, e.g. `[sapf~ 2 2 @blocksize 128]`. The first `sapf~` created fixes it for all instances until Max restarts. |
+| `name` | symbol | Name `[sapf_repl]` finds the object by. Default `sapf`, or a unique name when `sapf` is taken. Fixed at creation. |
 
 ## Message API
 
@@ -79,10 +80,25 @@ Send SAPF code directly as messages:
 stop                           // Stop all audio
 ```
 
+Max splits a message at `;` and `,` and treats quotes itself, so some SAPF code does not survive as a plain message. `code <text>` sends one symbol, which `sapf~` compiles unchanged:
+
+```
+code "[100 200] 0 sinosc .1 * play"
+```
+
+### Editor: sapf_code
+
+`[sapf_code]` is a code editor box, connected to the left inlet of `[sapf~]`. It highlights SAPF and completes built-in and prelude words. The status bar shows the help of the word under the caret. Shift-Return sends the line, Cmd-Return the paragraph, Cmd-Shift-Return the document, and `bang` sends the document. It is built on [mx-code](https://github.com/shakfu/mx-code); `source/thirdparty/mx-code` is a copy of mx-code commit `21314b1`. The adapters are developed in [mx-code-adapters](https://github.com/shakfu/mx-code-adapters) and copied here with its `make sync HOST=../sapf-max ADAPTERS="sapf_code sapf_repl"`.
+
+### Console: sapf_repl
+
+`[sapf_repl]` is a console box. It runs code in the `[sapf~]` whose `@name` matches its `@sapf` (default `sapf`), so it needs no patch cord. Return runs the input once its brackets and strings are closed; otherwise it continues the line. Output and errors appear in the transcript, then the stack. The stack also goes to the text outlet, as with other code. Ctrl+C stops a running evaluation; players already started keep sounding. Up and Down recall history, and Tab completes words. It is built on mx-code's console, as `[py_repl]` is.
+
 ### Commands
 
 | Command | Description |
 |---------|-------------|
+| `code <text>` | Compile and run `<text>` unchanged |
 | `stop` | Stop all audio playback |
 | `clear` | Clear the stack |
 | `stack` | Print stack contents |

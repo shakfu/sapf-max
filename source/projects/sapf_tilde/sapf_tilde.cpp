@@ -11,9 +11,12 @@
 #include "sapf/MaxAudioBackend.hpp"
 #include "VM.hpp"
 #include "ErrorCodes.hpp"
+#include "sapf_repl_abi.h"
 
 #include <CoreFoundation/CoreFoundation.h>
 #include <algorithm>
+#include <atomic>
+#include <cstdint>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -62,6 +65,13 @@ typedef struct _sapf {
     // Requested SAPF engine block size (@blocksize); only the first instance's value is applied
     long blockSize;
 
+    // Registered name (@name, fixed at creation): sapf_repl finds the object by it
+    t_symbol* name;
+    bool registered;
+
+    // A sapf_repl run is active: re-entry is refused, repl_interrupt may stop it
+    std::atomic<bool> replRunning;
+
     // Last successful code for bang retriggering
     char lastCode[CODE_BUFFER_SIZE];
 
@@ -78,6 +88,8 @@ void sapf_perform64(t_sapf* x, t_object* dsp64, double** ins, long numins, doubl
                     long sampleframes, long flags, void* userparam);
 void sapf_anything(t_sapf* x, t_symbol* s, long argc, t_atom* argv);
 void sapf_list(t_sapf* x, t_symbol* s, long argc, t_atom* argv);
+void sapf_code(t_sapf* x, t_symbol* s, long argc, t_atom* argv);
+static void sapf_eval(t_sapf* x, const char* code);
 void sapf_status(t_sapf* x);
 void sapf_help(t_sapf* x);
 void sapf_stack(t_sapf* x);
@@ -86,6 +98,10 @@ void sapf_stop(t_sapf* x);
 void sapf_bang(t_sapf* x);
 void sapf_dspstate(t_sapf* x, long state);
 t_max_err sapf_blocksize_set(t_sapf* x, void* attr, long argc, t_atom* argv);
+t_max_err sapf_name_set(t_sapf* x, void* attr, long argc, t_atom* argv);
+void* sapf_repl_abi(t_sapf* x);
+void* sapf_repl_run(t_sapf* x, const char* code, sapf_repl_sink* sink);
+void* sapf_repl_interrupt(t_sapf* x);
 
 // Helper function to output stack contents to text outlet
 void outputStackToTextOutlet(t_sapf* x);
@@ -110,8 +126,20 @@ static long gConfiguredBlockSize = 0;
 static std::mutex gSapfPostMutex;
 static std::string gSapfPostLine;
 
+// During a sapf_repl run, text posted on that run's thread goes to its transcript.
+// Other threads (audio) still post to the console.
+struct ReplCapture {
+    sapf_repl_sink* sink;
+    long kind;
+};
+static thread_local ReplCapture* tlReplCapture = nullptr;
+
 static void sapfPostToMax(const char* text, void*)
 {
+    if (ReplCapture* c = tlReplCapture) {
+        c->sink->emit(c->sink->ctx, c->kind, text, (long)strlen(text));
+        return;
+    }
     std::lock_guard<std::mutex> lock(gSapfPostMutex);
     for (const char* p = text; *p; ++p) {
         if (*p == '\n') {
@@ -175,6 +203,7 @@ void ext_main(void* r)
     class_addmethod(c, (method)sapf_assist, "assist", A_CANT, 0);
     class_addmethod(c, (method)sapf_anything, "anything", A_GIMME, 0);
     class_addmethod(c, (method)sapf_list, "list", A_GIMME, 0);
+    class_addmethod(c, (method)sapf_code, "code", A_GIMME, 0);
     class_addmethod(c, (method)sapf_status, "status", 0);
     class_addmethod(c, (method)sapf_help, "help", 0);
     class_addmethod(c, (method)sapf_stack, "stack", 0);
@@ -198,6 +227,16 @@ void ext_main(void* r)
     CLASS_ATTR_STYLE_LABEL(c, "verbose", 0, "onoff", "Verbose Output");
     CLASS_ATTR_FILTER_CLIP(c, "verbose", 0, 1);
     CLASS_ATTR_SAVE(c, "verbose", 0);  // Save with patcher
+
+    // Registered name for sapf_repl: fixed at creation
+    CLASS_ATTR_SYM(c, "name", 0, t_sapf, name);
+    CLASS_ATTR_LABEL(c, "name", 0, "Name (for sapf_repl)");
+    CLASS_ATTR_ACCESSORS(c, "name", NULL, sapf_name_set);
+
+    // sapf_repl's interface (sapf_repl_abi.h)
+    class_addmethod(c, (method)sapf_repl_abi, "repl_abi", A_CANT, 0);
+    class_addmethod(c, (method)sapf_repl_run, "repl_run", A_CANT, 0);
+    class_addmethod(c, (method)sapf_repl_interrupt, "repl_interrupt", A_CANT, 0);
 
     // Engine block size: a multiple of 128. Read when the first sapf~ starts the engine.
     CLASS_ATTR_LONG(c, "blocksize", 0, t_sapf, blockSize);
@@ -231,7 +270,21 @@ void* sapf_new(t_symbol* s, long argc, t_atom* argv)
         // Initialize verbose mode (can be changed via attribute)
         x->verbose = 0;
         x->blockSize = kSapfDefaultBlockSize;
+        x->name = gensym("");
+        x->registered = false;
+        x->replRunning = false;
         attr_args_process(x, (short)argc, argv);
+
+        // The first sapf~ is "sapf"; a taken or missing name falls back to a unique one
+        t_symbol* requested = x->name;
+        if (x->name == gensym(""))
+            x->name = object_findregistered(CLASS_BOX, gensym("sapf")) ? symbol_unique() : gensym("sapf");
+        else if (object_findregistered(CLASS_BOX, x->name)) {
+            x->name = symbol_unique();
+            object_error((t_object*)x, "name '%s' is taken; using '%s'", requested->s_name, x->name->s_name);
+        }
+        object_register(CLASS_BOX, x->name, x);
+        x->registered = true;
 
         // MSP inlets: create signal inlets for audio input
         dsp_setup((t_pxobject*)x, (int)x->numInputChannels);
@@ -326,6 +379,9 @@ void sapf_free(t_sapf* x)
         return;
 
     post("sapf~: Cleaning up...");
+
+    if (x->registered)
+        object_unregister(x);
 
     // Clean up main thread
     pthread_mutex_lock(&x->threadMutex);
@@ -424,6 +480,17 @@ void sapf_anything(t_sapf* x, t_symbol* s, long argc, t_atom* argv)
         bufferUsed += atomLen;
     }
 
+    sapf_eval(x, codeBuffer);
+}
+
+// Compiles and runs code on the object's thread: the shared tail of anything, list and code.
+static void sapf_eval(t_sapf* x, const char* codeBuffer)
+{
+    if (strlen(codeBuffer) >= CODE_BUFFER_SIZE) {
+        error("sapf~: Code string too long (%zu bytes, limit %d)", strlen(codeBuffer), CODE_BUFFER_SIZE - 1);
+        return;
+    }
+
     if (x->verbose) {
         post("sapf~: Compiling: %s", codeBuffer);
     }
@@ -488,6 +555,21 @@ void sapf_list(t_sapf* x, t_symbol* s, long argc, t_atom* argv)
     // without a leading space, producing correct SAPF code like "1 5 +" instead of " 1 5 +".
     (void)s;  // Unused parameter
     sapf_anything(x, nullptr, argc, argv);
+}
+
+// code <text>: one symbol is compiled verbatim, so newlines, quotes, `;` and `,` survive
+// (sapf_code sends this). Several atoms are joined with spaces, as anything does.
+void sapf_code(t_sapf* x, t_symbol* s, long argc, t_atom* argv)
+{
+    (void)s;
+    if (!x || !x->mainThread) {
+        error("sapf~: Object not properly initialized");
+        return;
+    }
+    if (argc == 1 && atom_gettype(argv) == A_SYM)
+        sapf_eval(x, atom_getsym(argv)->s_name);
+    else if (argc > 0)
+        sapf_anything(x, nullptr, argc, argv);
 }
 
 void sapf_status(t_sapf* x)
@@ -927,4 +1009,115 @@ t_max_err sapf_blocksize_set(t_sapf* x, void* attr, long argc, t_atom* argv)
                     n, gConfiguredBlockSize);
     }
     return MAX_ERR_NONE;
+}
+
+// @name: set at creation only, so sapf_repl's link cannot move under it.
+t_max_err sapf_name_set(t_sapf* x, void* attr, long argc, t_atom* argv)
+{
+    t_symbol* n = (argc > 0 && atom_gettype(argv) == A_SYM) ? atom_getsym(argv) : gensym("");
+    if (x->registered) {
+        if (n != x->name)
+            object_error((t_object*)x, "name is fixed at creation: cannot rename '%s' to '%s'",
+                         x->name->s_name, n->s_name);
+        return MAX_ERR_NONE;
+    }
+    x->name = n;
+    return MAX_ERR_NONE;
+}
+
+// ---- sapf_repl interface (sapf_repl_abi.h) ----
+
+void* sapf_repl_abi(t_sapf* x)
+{
+    (void)x;
+    return (void*)(intptr_t)SAPF_REPL_ABI;
+}
+
+static void repl_emit(sapf_repl_sink* sink, long kind, const std::string& text)
+{
+    sink->emit(sink->ctx, kind, text.c_str(), (long)text.size());
+}
+
+static std::string repl_error_text(int err)
+{
+    if (err <= -1000 && err > -1000 - kNumErrors)
+        return std::string("error: ") + errString[-1000 - err] + "\n";
+    return "error: " + std::to_string(err) + "\n";
+}
+
+// Compiles and runs `code` on the object's thread, on Max's main thread. sapf_post text goes to
+// the sink: compile messages as ERR, run output as OUT, then the stack as RESULT.
+void* sapf_repl_run(t_sapf* x, const char* code, sapf_repl_sink* sink)
+{
+    if (!sink || sink->size < (long)sizeof(sapf_repl_sink) || !code)
+        return (void*)(intptr_t)SAPF_REPL_REFUSED;
+    if (!x->mainThread) {
+        repl_emit(sink, SAPF_REPL_ERR, "sapf~ is not initialized\n");
+        return (void*)(intptr_t)SAPF_REPL_REFUSED;
+    }
+    if (strlen(code) >= CODE_BUFFER_SIZE) {
+        repl_emit(sink, SAPF_REPL_ERR, "code too long (limit " + std::to_string(CODE_BUFFER_SIZE - 1) + " bytes)\n");
+        return (void*)(intptr_t)SAPF_REPL_REFUSED;
+    }
+    if (x->replRunning.exchange(true))
+        return (void*)(intptr_t)SAPF_REPL_BUSY;
+
+    long status = SAPF_REPL_OK;
+    ReplCapture cap{sink, SAPF_REPL_ERR};
+    ReplCapture* saved = tlReplCapture;
+    tlReplCapture = &cap;
+    gInterrupt = false;
+    pthread_mutex_lock(&x->threadMutex);
+    Thread& th = *x->mainThread;
+    try {
+        P<Fun> fun;
+        if (th.compile(code, fun, true) && fun) {
+            cap.kind = SAPF_REPL_OUT;
+            fun->apply(th);
+        } else {
+            status = SAPF_REPL_ERROR;
+        }
+    } catch (int err) {
+        status = err == errInterrupted ? SAPF_REPL_INTERRUPTED : SAPF_REPL_ERROR;
+        repl_emit(sink, SAPF_REPL_ERR, repl_error_text(err));
+    } catch (V& v) {
+        status = SAPF_REPL_ERROR;
+        cap.kind = SAPF_REPL_ERR;
+        sapf_post("error: ");
+        try { v.print(th); } catch (...) {}
+        sapf_post("\n");
+    } catch (std::bad_alloc&) {
+        status = SAPF_REPL_ERROR;
+        repl_emit(sink, SAPF_REPL_ERR, "error: not enough memory\n");
+    } catch (...) {
+        status = SAPF_REPL_ERROR;
+        repl_emit(sink, SAPF_REPL_ERR, "error: unknown\n");
+    }
+    gInterrupt = false; // printing the stack must not stop at once; a press now interrupts it
+    if (th.stackDepth()) {
+        cap.kind = SAPF_REPL_RESULT;
+        try {
+            th.printStack();
+            sapf_post("\n");
+        } catch (...) {
+            repl_emit(sink, SAPF_REPL_ERR, "\n(stack printing stopped)\n");
+        }
+    }
+    gInterrupt = false;
+    pthread_mutex_unlock(&x->threadMutex);
+    tlReplCapture = saved;
+    // After the unlock: a patch that answers the outlet with a message to this object must not deadlock
+    if (th.stackDepth())
+        outputStackToTextOutlet(x);
+    x->replRunning = false;
+    return (void*)(intptr_t)status;
+}
+
+// Any thread: stops a sapf_repl run at its next opcode or list step. Players keep sounding.
+void* sapf_repl_interrupt(t_sapf* x)
+{
+    if (!x->replRunning.load())
+        return (void*)(intptr_t)-1;
+    gInterrupt = true;
+    return (void*)(intptr_t)0;
 }

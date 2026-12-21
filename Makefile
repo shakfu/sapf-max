@@ -6,7 +6,7 @@ MAX_VERSIONS := 8 9
 
 
 
-.phony: all build clean reset setup update-submodules link
+.phony: all build test clean reset setup update-submodules link
 
 all: build
 
@@ -15,6 +15,9 @@ build: reset
 	@mkdir -p build && cd build && \
 		cmake .. && \
 		cmake --build . --config Release
+
+test: build
+	@cd build && ctest -C Release --output-on-failure
 
 clean:
 	@rm -rf externals/*
