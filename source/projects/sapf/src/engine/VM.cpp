@@ -21,19 +21,33 @@
 #include "elapsedTime.hpp"
 #include <stdexcept>
 #include <limits.h>
+#include <chrono>
+#ifdef _WIN32
+#include "sapf/platform/WindowsCompat.hpp"
+#endif
 
 VM vm;
 
-pthread_mutex_t gHelpMutex = PTHREAD_MUTEX_INITIALIZER;
+std::mutex gHelpMutex;
+std::atomic<bool> gInterrupt{false};
+thread_local bool gIgnoreInterrupt = false;
 
 std::atomic<int32_t> randSeedCounter = 77777;
 
 uint64_t timeseed()
 {
+#ifdef _WIN32
+	auto now = std::chrono::high_resolution_clock::now();
+	auto duration = now.time_since_epoch();
+	auto micros = std::chrono::duration_cast<std::chrono::microseconds>(duration).count();
+	int32_t counter = ++randSeedCounter;
+	return Hash64(micros / 1000000) + Hash64(micros % 1000000) + Hash64(counter);
+#else
 	struct timeval tv;
 	gettimeofday(&tv, 0);
 	int32_t counter = ++randSeedCounter;
 	return Hash64(tv.tv_sec) + Hash64(tv.tv_usec) + Hash64(counter);
+#endif
 }
 
 
@@ -42,9 +56,9 @@ Thread::Thread()
 	mWorkspace(new GForm()),
     parsingWhat(parsingWords),
     fromString(false),
-#if USE_LIBEDIT
-    el(nullptr),
-    myhistory(nullptr),
+#if USE_REPLXX
+    replxx(nullptr),
+    currentLine(nullptr),
 #endif
     line(NULL)
 {
@@ -56,13 +70,13 @@ Thread::Thread(const Thread& inParent)
     mWorkspace(inParent.mWorkspace),
     parsingWhat(parsingWords),
     fromString(false),
-#if USE_LIBEDIT
-    el(nullptr),
-    myhistory(nullptr),
+#if USE_REPLXX
+    replxx(nullptr),
+    currentLine(nullptr),
 #endif
     line(NULL)
 {
-	rgen.init(timeseed());
+	rgen.init(inParent.rgen.fork());  // setseed reaches players, ola voices and go threads
 }
 
 Thread::Thread(const Thread& inParent, P<Fun> const& inFun)
@@ -71,13 +85,13 @@ Thread::Thread(const Thread& inParent, P<Fun> const& inFun)
     mWorkspace(inParent.mWorkspace),
     parsingWhat(parsingWords),
     fromString(false),
-#if USE_LIBEDIT
-    el(nullptr),
-    myhistory(nullptr),
+#if USE_REPLXX
+    replxx(nullptr),
+    currentLine(nullptr),
 #endif
     line(NULL)
 {
-	rgen.init(timeseed());
+	rgen.init(inParent.rgen.fork());  // setseed reaches players, ola voices and go threads
 }
 
 Thread::~Thread() {}
@@ -213,57 +227,80 @@ VM::~VM()
 {
 }
 
-#if USE_LIBEDIT
-static const char* prompt(EditLine *e) 
+#if USE_REPLXX
+static const char* getPrompt(int parsingWhat)
 {
-  return "sapf> ";
-}
-static const char* promptParen(EditLine *e) 
-{
-  return "(sapf> ";
-}
-static const char* promptSquareBracket(EditLine *e) 
-{
-  return "[sapf> ";
-}
-static const char* promptCurlyBracket(EditLine *e) 
-{
-  return "{sapf> ";
-}
-static const char* promptLambda(EditLine *e) 
-{
-  return "\\sapf> ";
-}
-static const char* promptString(EditLine *e) 
-{
-  return "\"sapf> ";
+	switch (parsingWhat) {
+		default:
+		case parsingWords:  return "sapf> ";
+		case parsingString: return "\"sapf> ";
+		case parsingParens: return "(sapf> ";
+		case parsingLambda: return "\\sapf> ";
+		case parsingArray:  return "[sapf> ";
+		case parsingEnvir:  return "{sapf> ";
+	}
 }
 #endif
 
 void Thread::getLine()
-{	
+{
 	if (fromString) return;
-	switch (parsingWhat) {
-		default: case parsingWords : el_set(el, EL_PROMPT, &prompt); break;
-		case parsingString : el_set(el, EL_PROMPT, &promptString); break;
-		case parsingParens : el_set(el, EL_PROMPT, &promptParen); break;
-		case parsingLambda : el_set(el, EL_PROMPT, &promptLambda); break;
-		case parsingArray : el_set(el, EL_PROMPT, &promptSquareBracket); break;
-		case parsingEnvir : el_set(el, EL_PROMPT, &promptCurlyBracket); break;
+#if USE_REPLXX
+	// Free previous line if any (our malloc'd buffer with added newline)
+	if (currentLine) {
+		free(currentLine);
+		currentLine = nullptr;
 	}
-	line = el_gets(el, &linelen);
-	linepos = 0;
-	if (!line || strncmp(line, "quit", 4)==0 || strncmp(line, "..", 2)==0) { line = NULL; throw errUserQuit; }
-	if (linelen > 0) {
-		history(myhistory, &ev, H_ENTER, line);
-		history(myhistory, &ev, H_SAVE, historyfilename);
-		if (logfilename) {
-			FILE* logfile = fopen(logfilename, "a");
+
+	const char* prompt = getPrompt(parsingWhat);
+	const char* input = replxx_input(replxx, prompt);
+
+	if (!input || strncmp(input, "quit", 4)==0 || strncmp(input, "..", 2)==0) {
+		line = NULL;
+		throw errUserQuit;
+	}
+
+	// Add to history (replxx returns line without newline)
+	size_t origLen = strlen(input);
+	if (origLen > 0) {
+		replxx_history_add(replxx, input);
+		if (historyfilename[0]) replxx_history_save(replxx, historyfilename);
+		FILE* logfile = logfilename ? fopen(logfilename, "a") : nullptr;
+		if (logfile) {
 			logTimestamp(logfile);
-			fwrite(line, 1, strlen(line), logfile);
+			fwrite(input, 1, origLen, logfile);
+			fputc('\n', logfile);
 			fclose(logfile);
 		}
 	}
+
+	// Append newline to match libedit behavior (parser expects it)
+	// Note: replxx manages input memory, so we make our own copy
+	currentLine = (char*)malloc(origLen + 2);
+	memcpy(currentLine, input, origLen);
+	currentLine[origLen] = '\n';
+	currentLine[origLen + 1] = '\0';
+
+	line = currentLine;
+	linelen = (int)(origLen + 1);
+	linepos = 0;
+#else
+	// Fallback for platforms without replxx
+	static char inputBuffer[4096];
+	printf("%s", parsingWhat == parsingWords ? "sapf> " : "...> ");
+	fflush(stdout);
+	if (!fgets(inputBuffer, sizeof(inputBuffer), stdin)) {
+		line = NULL;
+		throw errUserQuit;
+	}
+	line = inputBuffer;
+	linelen = (int)strlen(line);
+	linepos = 0;
+	if (!line || strncmp(line, "quit", 4)==0 || strncmp(line, "..", 2)==0) {
+		line = NULL;
+		throw errUserQuit;
+	}
+#endif
 }
 
 void Thread::logTimestamp(FILE* logfile)
@@ -273,7 +310,8 @@ void Thread::logTimestamp(FILE* logfile)
 	if (previousTimeStamp == 0 || tv.tv_sec - previousTimeStamp > 3600) {
 		previousTimeStamp = tv.tv_sec;
 		char date[32];
-		ctime_r(&tv.tv_sec, date);
+		time_t secs = static_cast<time_t>(tv.tv_sec);
+		ctime_r(&secs, date);
 		fprintf(logfile, ";;;;;;;; %s", date);
 		fflush(logfile);
 	}
@@ -312,34 +350,23 @@ void Thread::repl(FILE* infile, const char* inLogfilename)
 	Thread& th = *this;
 
 	logfilename = inLogfilename;
-	
+
 	previousTimeStamp = 0;
 
-#if USE_LIBEDIT
-	el = el_init("sc", stdin, stdout, stderr);
-	el_set(el, EL_PROMPT, &prompt);
-	el_set(el, EL_EDITOR, "emacs");
-	el_set(el, EL_BIND, "-s", "\t", "    ", NULL);
+#if USE_REPLXX
+	// Initialize replxx
+	replxx = replxx_init();
 
-	myhistory = history_init();
-	if (myhistory == 0) {
-		sapf_post("history could not be initialized\n");
-		return;
-	}
-
+	// History stays in memory unless SAPF_HISTORY names a file
 	const char* envHistoryFileName = getenv("SAPF_HISTORY");
-	if (envHistoryFileName) {
-		snprintf(historyfilename, PATH_MAX, "%s", envHistoryFileName);
-	} else {
-		const char* homeDir = getenv("HOME");
-		snprintf(historyfilename, PATH_MAX, "%s/sapf-history.txt", homeDir);
-	}
-	history(myhistory, &ev, H_SETSIZE, 800);
-	history(myhistory, &ev, H_LOAD, historyfilename);
-	history(myhistory, &ev, H_SETUNIQUE, 1);
-	el_set(el, EL_HIST, history, myhistory);
+	snprintf(historyfilename, PATH_MAX, "%s", envHistoryFileName ? envHistoryFileName : "");
+
+	// Configure replxx
+	replxx_set_max_history_size(replxx, 800);
+	replxx_set_unique_history(replxx, 1);
+	if (historyfilename[0]) replxx_history_load(replxx, historyfilename);
 #endif
-	
+
 	fflush(infile);
 	bool running = true;
 
@@ -393,12 +420,16 @@ void Thread::repl(FILE* infile, const char* inLogfilename)
 		}
 
 	} while (running);
-	
 
-#if USE_LIBEDIT
-	history(myhistory, &ev, H_SAVE, historyfilename);
-	history_end(myhistory);
-	el_end(el);
+#if USE_REPLXX
+	// Save history and clean up
+	if (historyfilename[0]) replxx_history_save(replxx, historyfilename);
+	if (currentLine) {
+		free(currentLine);  // We use malloc to add newline
+		currentLine = nullptr;
+	}
+	replxx_end(replxx);
+	replxx = nullptr;
 #endif
 }
 
@@ -416,32 +447,38 @@ public:
 	T* operator->() { return p; }
 };
 
-void loadFile(Thread& th, const char* filename)
+bool loadFile(Thread& th, const char* filename)
 {
     sapf_post("loading file '%s'\n", filename);
 	FILE* f = fopen(filename, "r");
 	if (!f) {
 		sapf_post("could not open '%s'\n", filename);
-		return;
+		return false;
 	}
 
 	fseek(f, 0, SEEK_END);
 	int64_t fileSize = ftell(f);
 	fseek(f, 0, SEEK_SET);
-	
+	if (fileSize < 0) {
+		fclose(f);
+		sapf_post("could not read '%s'\n", filename);
+		return false;
+	}
+
 	AutoFree<char> buf = (char*)malloc(fileSize + 1);
 	const char* p = buf();
-	fread(buf(), 1, fileSize, f);
-	buf()[fileSize - 1] = 0;
+	size_t numRead = fread(buf(), 1, fileSize, f);
+	fclose(f);
+	buf()[numRead] = 0;
 		
 	try {
 		{
 			P<Fun> compiledFun;
-			if (th.compile(p, compiledFun, true)) {
-				sapf_post("compiled OK.\n");
-				compiledFun->run(th);
-				sapf_post("done loading file\n");
-			}
+			if (!th.compile(p, compiledFun, true)) return false;
+			sapf_post("compiled OK.\n");
+			compiledFun->run(th);
+			sapf_post("done loading file\n");
+			return true;
 		}
     } catch (V& v) {
         sapf_post("error: ");
@@ -458,6 +495,7 @@ void loadFile(Thread& th, const char* filename)
 	} catch (...) {
 		sapf_post("unknown error\n");
 	}
+	return false;
 }
 
 void Thread::printStack()
@@ -491,6 +529,17 @@ void Thread::printLocals()
 void VM::setSampleRate(double inSampleRate)
 {
 	ar = Rate(inSampleRate, ar.blockSize);
+	kr = Rate(ar, kDefaultControlBlockSize);
+}
+
+void VM::setBlockSize(int inBlockSize)
+{
+	// kr runs one frame per kDefaultControlBlockSize audio frames, so its block must divide evenly
+	if (inBlockSize <= 0 || inBlockSize % kDefaultControlBlockSize) {
+		sapf_post("block size %d is not a positive multiple of %d; keeping %d\n", inBlockSize, kDefaultControlBlockSize, ar.blockSize);
+		return;
+	}
+	ar = Rate(ar.sampleRate, inBlockSize);
 	kr = Rate(ar, kDefaultControlBlockSize);
 }
 
@@ -572,7 +621,8 @@ P<TYPE> Thread::pop##TYPE(const char* msg) \
 }
 
 POPREFTYPEDEF(Ref);
-POPTYPEDEF(ZRef);
+// ZRef is a Ref subclass, so deref() would replace it with its value
+POPREFTYPEDEF(ZRef);
 POPTYPEDEF(String);
 POPTYPEDEF(List);
 POPFUNTYPEDEF(Fun);

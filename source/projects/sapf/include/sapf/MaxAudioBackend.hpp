@@ -17,11 +17,8 @@ public:
 
 	void render(float** outputs, int numChannels, int numFrames);
 
-	// Audio input support
-	void setInputBuffers(float** inputs, int numChannels, int numFrames);
-	float** getInputBuffers() const { return inputBuffers_; }
-	int getInputChannels() const { return inputChannels_; }
-	int getInputFrames() const { return inputFrames_; }
+	// The next play() first stops all players, so a new evaluation replaces the sound of the last.
+	void setStopOnNextPlay(bool on);
 
 private:
 	struct Player;
@@ -29,19 +26,18 @@ private:
 
 	std::vector<std::unique_ptr<Player>> players_;
 	std::vector<float> scratch_;
-
-	// Audio input state
-	float** inputBuffers_ = nullptr;
-	int inputChannels_ = 0;
-	int inputFrames_ = 0;
+	bool stopOnNextPlay_ = false;
 };
 
 MaxAudioBackend& InstallMaxMSPBackend();
 void MaxMSPProcessAudio(float** outputs, int numChannels, int numFrames);
 
-// Audio input functions
-void MaxMSPSetInputBuffers(float** inputs, int numChannels, int numFrames);
-MaxAudioBackend* GetMaxAudioBackend();
+// The host's input for the block it is about to render, read by `adc`. Call on the audio thread
+// before MaxMSPProcessAudio. Channels past numChannels read silence.
+void MaxMSPSetInputBuffers(const float* const* inputs, int numChannels, int numFrames);
+// Frames a host renders ahead of the input it has given, such as the depth of a FIFO a render thread
+// fills; adc streams start that much further behind. 0 by default.
+void MaxMSPSetInputLead(int frames);
 
-// Register adc/adcn primitives - call after engine initialization
+// Defines `adc` and `adcn`. Call after SapfEngine::initialize().
 void RegisterMaxAudioPrimitives();

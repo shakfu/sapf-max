@@ -1,71 +1,70 @@
 /*
- * To use this from a Max external, call InstallMaxMSPBackend() during setup,
- * then invoke MaxMSPProcessAudio(outputs, numChannels, numFrames) inside your
- * MSP render callback to stream SAPF audio.
+ * Host-driven audio for any embedding (Max, Pd, VST3, CLAP): call InstallMaxMSPBackend()
+ * during setup, then MaxMSPProcessAudio(outputs, numChannels, numFrames) from the host's
+ * audio callback. render() never blocks or throws. See examples/host_audio.cpp.
  */
 
 #include "sapf/MaxAudioBackend.hpp"
-#include "Object.hpp"
-#include "VM.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <climits>
 #include <cstring>
-#include <pthread.h>
+#include <mutex>
 
 namespace {
 
 const int kMaxChannels = 32;
-pthread_mutex_t gMaxBackendMutex = PTHREAD_MUTEX_INITIALIZER;
+std::mutex gMaxBackendMutex;
 
-} // namespace
+const int kMaxInputs = 16;
+const int64_t kInputFrames = 1 << 14;  // a power of two; 0.34 s at 48 kHz
 
-// ADC Generator - reads from Max audio input
+// Host input, written by MaxMSPSetInputBuffers. Frame f of channel c is data[c][f % kInputFrames].
+struct InputFifo {
+	float data[kMaxInputs][kInputFrames] = {};
+	std::atomic<int64_t> written{0};
+	std::atomic<int> hostFrames{0};  // the last host block
+	std::atomic<int> lead{0};        // MaxMSPSetInputLead
+};
+InputFifo gInput;
+
+// One input channel as a signal. A render pulls a host block, in sapf blocks, so a stream starts a
+// host block, a sapf block and the host's lead behind the input written. A pull past the input written gets zeros for
+// the missing frames and stays that much further behind; a stream that falls out of the FIFO restarts.
 class AdcGen : public Gen
 {
 	int mChannel;
+	int64_t mPos = INT64_MIN;  // the next frame to read; INT64_MIN before the first pull
+
 public:
 	AdcGen(Thread& th, int channel)
-		: Gen(th, itemTypeZ, false)  // infinite stream
+		: Gen(th, itemTypeZ, false)
 		, mChannel(channel)
 	{
 	}
 
-	virtual const char* TypeName() const override { return "AdcGen"; }
+	const char* TypeName() const override { return "AdcGen"; }
 
-	virtual void pull(Thread& th) override
+	void pull(Thread& th) override
 	{
-		MaxAudioBackend* backend = GetMaxAudioBackend();
-
-		// Use the actual input buffer size from Max, not SAPF's mBlockSize
-		// This ensures we produce exactly one audio callback's worth of samples
-		int frames = (backend && backend->getInputFrames() > 0)
-			? backend->getInputFrames()
-			: mBlockSize;
-
-		Z* out = mOut->fulfillz(frames);
-
-		if (backend) {
-			float** inputs = backend->getInputBuffers();
-			int numChannels = backend->getInputChannels();
-
-			if (inputs && mChannel < numChannels && inputs[mChannel]) {
-				// Copy input samples (float to double conversion)
-				for (int i = 0; i < frames; ++i) {
-					out[i] = static_cast<Z>(inputs[mChannel][i]);
-				}
-			} else {
-				// Channel not available - output silence
-				std::memset(out, 0, frames * sizeof(Z));
-			}
-		} else {
-			// No backend - output silence
-			std::memset(out, 0, frames * sizeof(Z));
+		int n = mBlockSize;
+		Z* out = mOut->fulfillz(n);
+		int64_t w = gInput.written.load(std::memory_order_acquire);
+		if (mPos == INT64_MIN || mPos < w - kInputFrames / 2) mPos = w - gInput.hostFrames.load(std::memory_order_relaxed) - gInput.lead.load(std::memory_order_relaxed) - n;
+		int avail = (int)std::clamp<int64_t>(w - mPos, 0, n);
+		const float* in = gInput.data[mChannel];
+		for (int i = 0; i < avail; ++i) {
+			int64_t f = mPos + i;
+			out[i] = f < 0 ? 0. : in[f & (kInputFrames - 1)];
 		}
-
-		// Advance mOut to the next list node for subsequent pulls
-		mOut = mOut->nextp();
+		std::fill(out + avail, out + n, 0.);
+		mPos += avail;
+		produce(0);
 	}
 };
+
+} // namespace
 
 struct MaxAudioBackend::Player {
 	Player(const Thread& parentThread, int channels)
@@ -113,7 +112,17 @@ void MaxAudioBackend::play(Thread& th, V& v)
 	v.o = nullptr;
 
 	Locker lock(&gMaxBackendMutex);
+	if (stopOnNextPlay_) {
+		players_.clear();
+		stopOnNextPlay_ = false;
+	}
 	players_.push_back(std::move(player));
+}
+
+void MaxAudioBackend::setStopOnNextPlay(bool on)
+{
+	Locker lock(&gMaxBackendMutex);
+	stopOnNextPlay_ = on;
 }
 
 void MaxAudioBackend::record(Thread& th, V& v, Arg filename)
@@ -143,12 +152,23 @@ void MaxAudioBackend::render(float** outputs, int numChannels, int numFrames)
 		return;
 	}
 
-	scratch_.resize(numFrames);
-
-	Locker lock(&gMaxBackendMutex);
 	for (int c = 0; c < numChannels; ++c) {
 		std::memset(outputs[c], 0, static_cast<size_t>(numFrames) * sizeof(float));
 	}
+	// An interrupt is for the evaluation thread; the players keep sounding.
+	struct IgnoreInterrupt {
+		bool was = gIgnoreInterrupt;
+		IgnoreInterrupt() { gIgnoreInterrupt = true; }
+		~IgnoreInterrupt() { gIgnoreInterrupt = was; }
+	} ignoreInterrupt;
+
+	// Never block the host's audio thread: output silence while play()/stopAll() hold the lock.
+	std::unique_lock<std::mutex> lock(gMaxBackendMutex, std::try_to_lock);
+	if (!lock.owns_lock()) {
+		return;
+	}
+
+	scratch_.resize(numFrames);
 
 	auto it = players_.begin();
 	while (it != players_.end()) {
@@ -156,16 +176,27 @@ void MaxAudioBackend::render(float** outputs, int numChannels, int numFrames)
 		bool done = true;
 		int channels = std::min(player.numChannels, numChannels);
 
-		for (int ch = 0; ch < channels; ++ch) {
-			int frames = numFrames;
-			bool channelDone = player.in[ch].fill(player.th, frames, scratch_.data(), 1);
-			for (int i = 0; i < frames; ++i) {
-				outputs[ch][i] += scratch_[i];
+		// An exception must not unwind into the host's callback; drop the player instead.
+		try {
+			for (int ch = 0; ch < channels; ++ch) {
+				int frames = numFrames;
+				bool channelDone = player.in[ch].fill(player.th, frames, scratch_.data(), 1);
+				for (int i = 0; i < frames; ++i) {
+					outputs[ch][i] += scratch_[i];
+				}
+				done = done && channelDone;
 			}
-			if (frames < numFrames) {
-				// Remaining samples already zeroed.
+		} catch (int err) {
+			if (err <= -1000 && err > -1000 - kNumErrors) {
+				sapf_post("\nerror: %s\n", errString[-1000 - err]);
+			} else {
+				sapf_post("\nerror: %d\n", err);
 			}
-			done = done && channelDone;
+			sapf_post("exception in real time. stopping player.\n");
+			done = true;
+		} catch (...) {
+			sapf_post("\nexception in real time. stopping player.\n");
+			done = true;
 		}
 
 		player.done = done;
@@ -216,73 +247,60 @@ void MaxMSPProcessAudio(float** outputs, int numChannels, int numFrames)
 	backend->render(outputs, numChannels, numFrames);
 }
 
-void MaxAudioBackend::setInputBuffers(float** inputs, int numChannels, int numFrames)
+void MaxMSPSetInputBuffers(const float* const* inputs, int numChannels, int numFrames)
 {
-	inputBuffers_ = inputs;
-	inputChannels_ = numChannels;
-	inputFrames_ = numFrames;
+	int64_t w = gInput.written.load(std::memory_order_relaxed);
+	for (int done = 0; done < numFrames;) {
+		int64_t at = (w + done) & (kInputFrames - 1);
+		int n = (int)std::min<int64_t>(numFrames - done, kInputFrames - at);
+		for (int c = 0; c < kMaxInputs; ++c) {
+			float* dst = &gInput.data[c][at];
+			if (c < numChannels && inputs[c]) {
+				std::memcpy(dst, inputs[c] + done, n * sizeof(float));
+			} else {
+				std::memset(dst, 0, n * sizeof(float));
+			}
+		}
+		done += n;
+	}
+	gInput.hostFrames.store(numFrames, std::memory_order_relaxed);
+	gInput.written.store(w + numFrames, std::memory_order_release);
 }
 
-void MaxMSPSetInputBuffers(float** inputs, int numChannels, int numFrames)
+void MaxMSPSetInputLead(int frames)
 {
-	auto* backend = GetMaxAudioBackend();
-	if (backend) {
-		backend->setInputBuffers(inputs, numChannels, numFrames);
-	}
+	gInput.lead.store(std::max(0, frames), std::memory_order_relaxed);
 }
 
-MaxAudioBackend* GetMaxAudioBackend()
+static int popInput(Thread& th, const char* msg, int64_t lo)
 {
-	if (!HasAudioBackend()) {
-		return nullptr;
+	int64_t i = th.popInt(msg);
+	if (i < lo || i >= kMaxInputs + lo) {
+		sapf_post("%s must be %d to %d\n", msg, (int)lo, kMaxInputs - 1 + (int)lo);
+		throw errOutOfRange;
 	}
-	AudioBackend* base = nullptr;
-	try {
-		base = &GetAudioBackend();
-	} catch (...) {
-		return nullptr;
-	}
-	return dynamic_cast<MaxAudioBackend*>(base);
+	return (int)i;
 }
 
-// adc primitive: channel -> signal
-// Reads audio from Max input at the specified channel (0-indexed)
 static void adc_(Thread& th, Prim* prim)
 {
-	V channelArg = th.pop();
-	int channel = static_cast<int>(channelArg.asInt());
-
-	if (channel < 0) {
-		sapf_post("adc: channel must be >= 0\n");
-		throw errFailed;
-	}
-
-	P<List> result = new List(new AdcGen(th, channel));
-	th.push(result);
+	int channel = popInput(th, "adc : channel", 0);
+	th.push(new List(new AdcGen(th, channel)));
 }
 
-// adc primitive for multichannel: numChannels -> [signals...]
-// Returns a list of signals for channels 0 to numChannels-1
 static void adcn_(Thread& th, Prim* prim)
 {
-	V numArg = th.pop();
-	int numChannels = static_cast<int>(numArg.asInt());
-
-	if (numChannels <= 0) {
-		sapf_post("adcn: numChannels must be > 0\n");
-		throw errFailed;
+	int n = popInput(th, "adcn : numChannels", 1);
+	P<List> s = new List(itemTypeV, n);
+	for (int c = 0; c < n; ++c) {
+		s->add(new List(new AdcGen(th, c)));
 	}
-
-	P<List> result = new List(itemTypeV, numChannels);
-	for (int i = 0; i < numChannels; ++i) {
-		P<List> channelSignal = new List(new AdcGen(th, i));
-		result->add(channelSignal);
-	}
-	th.push(result);
+	th.push(s);
 }
 
 void RegisterMaxAudioPrimitives()
 {
-	vm.def("adc", new Prim(adc_, V(), 1, 1, "adc", "channel -- signal. Read audio input from Max."));
-	vm.def("adcn", new Prim(adcn_, V(), 1, 1, "adcn", "numChannels -- [signals...]. Read multiple audio input channels from Max."));
+	vm.addBifHelp("\n*** host audio input ***");
+	vm.defmcx("adc", 1, adc_, "(channel --> signal) the host's audio input channel, from 0.");
+	vm.def("adcn", 1, 1, adcn_, "(numChannels --> signals) the host's audio inputs 0 to numChannels - 1.");
 }

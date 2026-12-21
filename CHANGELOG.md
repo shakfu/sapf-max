@@ -14,6 +14,8 @@ All notable changes to the sapf~ Max external will be documented in this file.
 - Thread synchronization mutex for safe message/audio thread interaction
 
 ### Changed
+- Re-synced the embedded SAPF engine (`include/`, `src/engine/`, language `.txt` files) with standalone sapf `aabbab2`, from `d983ecc`. The only local patch is the `sapf_post()` rename. Device backends and replxx are switched off in `source/projects/sapf/CMakeLists.txt`, so `src/engine/CMakeLists.txt` stays identical to upstream.
+- `adc`/`adcn` now come from upstream's `MaxAudioBackend`, which reads input through a frame-indexed FIFO. Input is bit-exact at any Max vector size, with a fixed latency equal to the engine block size (512 frames by default).
 - Renamed SAPF library's `post()` function to `sapf_post()` to avoid collision with Max SDK's `post()` function
 - Changed message handling from `code` prefix to direct SAPF code input via `anything` method
 - Added `list` method handler to support messages starting with numbers (e.g., `5 5 +`)
@@ -21,6 +23,7 @@ All notable changes to the sapf~ Max external will be documented in this file.
 - Audio inlet now actively used - input is passed to SAPF backend for `adc`/`adcn` access
 
 ### Fixed
+- SAPF's own messages (parse errors, undefined words, `help`, printed values) now appear in the Max console. They went to stdout, which Max does not show. They are buffered into whole lines, because SAPF posts line fragments.
 - Fixed `post()` function name collision between SAPF library and Max SDK that prevented Max console output from working
 - Special commands (`status`, `help`, `stack`, `clear`, `stop`) now work correctly
 - Added thread safety with mutex protection for compile/execute operations

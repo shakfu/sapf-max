@@ -15,6 +15,8 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <algorithm>
 #include <cstring>
+#include <mutex>
+#include <string>
 #include <vector>
 #include <pthread.h>
 
@@ -94,6 +96,25 @@ static bool gSapfEngineInitialized = false;
 // SAPF's VM is a singleton, so all instances must use the same sample rate
 static double gConfiguredSampleRate = 0.0;
 
+// Routes SAPF's sapf_post() output to the Max console. SAPF posts line fragments
+// (e.g. "stack : " then each item), so text is buffered until a newline.
+static std::mutex gSapfPostMutex;
+static std::string gSapfPostLine;
+
+static void sapfPostToMax(const char* text, void*)
+{
+    std::lock_guard<std::mutex> lock(gSapfPostMutex);
+    for (const char* p = text; *p; ++p) {
+        if (*p == '\n') {
+            if (!gSapfPostLine.empty())
+                post("sapf: %s", gSapfPostLine.c_str());
+            gSapfPostLine.clear();
+        } else {
+            gSapfPostLine += *p;
+        }
+    }
+}
+
 // Initialize the SAPF engine (called once globally)
 void initSapfEngine()
 {
@@ -110,6 +131,9 @@ void initSapfEngine()
         config.preludeFile = nullptr;  // Will be loaded per-instance if needed
         config.logFile = nullptr;
         config.enableManta = false;  // Disable Manta in Max context
+
+        // Before initialize(), so messages posted during startup reach the console
+        SapfSetPostHook(sapfPostToMax, nullptr);
 
         engine.configure(config);
         engine.initialize();

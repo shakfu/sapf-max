@@ -4,9 +4,14 @@
 
 struct SapfEngineConfig {
 	double sampleRate = kDefaultSampleRate;
+	// Frames a signal UGen computes per pull: a multiple of kDefaultControlBlockSize. A host can match its
+	// own block, so a render's cost does not come in sapf-sized bursts.
+	int blockSize = kDefaultZBlockSize;
 	const char* preludeFile = nullptr;
 	const char* logFile = nullptr;
 	bool enableManta = true;
+	// Off for a host whose process must not fork a viewer, such as an audio plugin
+	bool openFiles = true;
 };
 
 class SapfEngine {
@@ -30,4 +35,12 @@ private:
 };
 
 SapfEngine& GetSapfEngine();
+
+// Receives each formatted sapf_post() message instead of stdout; nullptr restores stdout.
+// Called from any thread that posts, including audio threads.
+typedef void (*SapfPostHook)(const char* text, void* userData);
+void SapfSetPostHook(SapfPostHook hook, void* userData);
+// Any thread: the position the mouse UGens (mousex, xmousey, ...) read, each from 0 to 1, clamped. On
+// macOS the screen's mouse overwrites it within 17 ms.
+void SapfSetMouse(float x, float y);
 const char* SapfGetVersionString();

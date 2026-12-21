@@ -124,6 +124,8 @@ SAPF uses reverse Polish notation (RPN) - arguments come before operations.
 2 adcn play                    // Pass through stereo input
 ```
 
+Input reaches SAPF 512 samples late (10.7 ms at 48 kHz), at any Max vector size. The delay equals the SAPF engine block size.
+
 ### Filters
 
 ```

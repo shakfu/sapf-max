@@ -18,7 +18,12 @@
 #include "Parser.hpp"
 #include "clz.hpp"
 #include <string>
+#include <thread>
+#ifdef _WIN32
+#include "sapf/platform/WindowsCompat.hpp"
+#else
 #include <unistd.h>
+#endif
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -142,10 +147,10 @@ static void bab_(Thread& th, Prim* prim)
 	V* sp = &th.top();
 	V a = sp[-1];
 	V b = sp[0];
-	th.push(b);
-
+	// write before push: push may reallocate the stack and invalidate sp
 	sp[-1] = b;
 	sp[0] = a;
+	th.push(b);
 }
 
 static void aab_(Thread& th, Prim* prim)
@@ -157,8 +162,8 @@ static void aab_(Thread& th, Prim* prim)
 	V* sp = &th.top();
 	V a = sp[-1];
 	V b = sp[0];
-	th.push(b);	
 	sp[0] = a;
+	th.push(b);
 }
 
 static void aabb_(Thread& th, Prim* prim)
@@ -170,9 +175,9 @@ static void aabb_(Thread& th, Prim* prim)
 	V* sp = &th.top();
 	V a = sp[-1];
 	V b = sp[0];
-	th.push(b);	
 	sp[0] = a;
-	th.push(b);	
+	th.push(b);
+	th.push(b);
 }
 
 static void abab_(Thread& th, Prim* prim)
@@ -1002,11 +1007,11 @@ static void* gofun(void* ptr)
 static void go_(Thread& th, Prim* prim)
 {
     P<Fun> fun = th.popFun("go : fun");
-    
-    Thread* newThread = new Thread (th, fun); 
-   
-    pthread_t pt;
-    pthread_create(&pt, NULL, gofun, newThread);
+
+    Thread* newThread = new Thread (th, fun);
+
+    std::thread t(gofun, newThread);
+    t.detach();
 }
 
 static void sleep_(Thread& th, Prim* prim)
@@ -1132,7 +1137,7 @@ static void prelude_(Thread& th, Prim* prim)
 	
 	if (vm.prelude_file) {
 		snprintf(cmd, cmdMaxLen, "open %s\n", vm.prelude_file);
-		system(cmd);
+		if (vm.openFiles) system(cmd);
 	} else {
 		printf("no prelude file.\n");
 	}
@@ -1146,7 +1151,7 @@ static void examples_(Thread& th, Prim* prim)
 	const char* examples_file = getenv("SAPF_EXAMPLES");
 	if (examples_file) {
 		snprintf(cmd, cmdMaxLen, "open %s\n", examples_file);
-		system(cmd);
+		if (vm.openFiles) system(cmd);
 	} else {
 		printf("no examples file.\n");
 	}
@@ -1160,7 +1165,7 @@ static void readme_(Thread& th, Prim* prim)
 	const char* readme_file = getenv("SAPF_README");
 	if (readme_file) {
 		snprintf(cmd, cmdMaxLen, "open %s\n", readme_file);
-		system(cmd);
+		if (vm.openFiles) system(cmd);
 	} else {
 		printf("no readme file.\n");
 	}
@@ -1173,7 +1178,7 @@ static void logfile_(Thread& th, Prim* prim)
 	
 	if (vm.log_file) {
 		snprintf(cmd, cmdMaxLen, "open %s\n", vm.log_file);
-		system(cmd);
+		if (vm.openFiles) system(cmd);
 	} else {
 		printf("no log file.\n");
 	}
@@ -1315,24 +1320,63 @@ static void zplug_(Thread& th, Prim* prim)
 
 #pragma mark GLOB
 
+#ifdef _WIN32
+#include <windows.h>
+
+static void glob_(Thread& th, Prim* prim)
+{
+	P<String> pat = th.popString("glob : pattern");
+
+	P<Array> a = new Array(itemTypeV, 0);
+	WIN32_FIND_DATAA findData;
+	HANDLE hFind = FindFirstFileA(pat->s, &findData);
+
+	if (hFind != INVALID_HANDLE_VALUE) {
+		do {
+			// Skip . and ..
+			if (strcmp(findData.cFileName, ".") != 0 && strcmp(findData.cFileName, "..") != 0) {
+				// Build full path from pattern directory + filename
+				std::string patStr(pat->s);
+				size_t lastSlash = patStr.find_last_of("/\\");
+				std::string fullPath;
+				if (lastSlash != std::string::npos) {
+					fullPath = patStr.substr(0, lastSlash + 1) + findData.cFileName;
+				} else {
+					fullPath = findData.cFileName;
+				}
+				// Add trailing slash for directories (like GLOB_MARK)
+				if (findData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+					fullPath += "/";
+				}
+				a->add(new String(fullPath.c_str()));
+			}
+		} while (FindNextFileA(hFind, &findData) != 0);
+		FindClose(hFind);
+	}
+
+	th.push(new List(a));
+}
+
+#else
 #include <glob.h>
 
 static void glob_(Thread& th, Prim* prim)
 {
 	P<String> pat = th.popString("glob : pattern");
-	
+
 	glob_t g;
 	memset(&g, 0, sizeof(g));
 	glob(pat->s, GLOB_MARK, nullptr, &g);
-	
+
 	P<Array> a = new Array(itemTypeV, g.gl_pathc);
 	for (size_t i = 0; i < g.gl_pathc; ++i) {
 		a->add(new String(g.gl_pathv[i]));
 	}
 	globfree(&g);
-	
+
 	th.push(new List(a));
 }
+#endif
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////
 

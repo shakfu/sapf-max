@@ -19,6 +19,29 @@
 #include <stdio.h>
 #include <cmath>
 
+// MSVC compatibility for __builtin_clzll (count leading zeros for 64-bit)
+#if defined(_MSC_VER)
+#include <intrin.h>
+inline int sapf_clzll(unsigned long long x) {
+    unsigned long index;
+#if defined(_WIN64)
+    if (_BitScanReverse64(&index, x)) {
+        return 63 - (int)index;
+    }
+#else
+    // 32-bit fallback: check high 32 bits first, then low 32 bits
+    if (_BitScanReverse(&index, (unsigned long)(x >> 32))) {
+        return 31 - (int)index;
+    }
+    if (_BitScanReverse(&index, (unsigned long)x)) {
+        return 63 - (int)index;
+    }
+#endif
+    return 64; // undefined for x == 0, but return 64 for safety
+}
+#define __builtin_clzll(x) sapf_clzll(x)
+#endif
+
 FFT::FFT()
 	: n(0)
 	, log2n(0)
@@ -38,9 +61,9 @@ FFT::FFT()
 {
 }
 
-void FFT::init(size_t log2n) {
-	this->n = 1ULL << log2n;
-	this->log2n = log2n;
+void FFT::init(size_t inLog2n) {
+	this->n = 1ULL << inLog2n;
+	this->log2n = inLog2n;
 
 #if SAPF_ACCELERATE
 	this->setup = vDSP_create_fftsetupD(this->log2n, kFFTRadix2);
@@ -238,6 +261,10 @@ void FFT::backward_real(double *inReal, double *inImag, double *outReal) {
 		this->in_out_real[2*i] = inReal[i];
 		this->in_out_real[2*i+1] = inImag[i];
 	}
+	// DC and Nyquist are real, and the Nyquist bin is zero, as in the Accelerate branch
+	this->in_out_real[1] = 0.;
+	this->in_out_real[this->n] = 0.;
+	this->in_out_real[this->n + 1] = 0.;
 	fftw_execute(this->backward_real_plan);
 	for(size_t i = 0; i < this->n; i++) {
 		outReal[i] = this->in_out_real[i] * scale;

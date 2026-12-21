@@ -22,10 +22,14 @@
 #include <float.h>
 #include <vector>
 #include <algorithm>
+#include <filesystem>
 #include "MultichannelExpansion.hpp"
 #include "UGen.hpp"
 #include "dsp.hpp"
 #include "SoundFiles.hpp"
+#ifdef _WIN32
+#include "sapf/platform/WindowsCompat.hpp"
+#endif
 
 const Z kOneThird = 1. / 3.;
 
@@ -1502,8 +1506,6 @@ static P<String> vlistToString(Thread& th, P<List> const& list)
 	size_t n = packedList->length(th);
 	char* s = (char*)malloc(n+1);
 	
-	P<String> string = new String(s, "dummy");
-	
 	Array* a = packedList->mArray();
 	V* v = a->v();
 	
@@ -1512,7 +1514,8 @@ static P<String> vlistToString(Thread& th, P<List> const& list)
 	}
 	s[n] = 0;
 	
-	return string;
+	// String(char*, ...) takes ownership and hashes immediately, so s must be filled first.
+	return new String(s, "dummy");
 }
 
 static P<String> zlistToString(Thread& th, P<List> const& list)
@@ -1524,8 +1527,6 @@ static P<String> zlistToString(Thread& th, P<List> const& list)
 	size_t n = packedList->length(th);
 	char* s = (char*)malloc(n+1);
 	
-	P<String> string = new String(s, "dummy");
-	
 	Array* a = packedList->mArray();
 	Z* z = a->z();
 	
@@ -1534,7 +1535,8 @@ static P<String> zlistToString(Thread& th, P<List> const& list)
 	}
 	s[n] = 0;
 	
-	return string;
+	// String(char*, ...) takes ownership and hashes immediately, so s must be filled first.
+	return new String(s, "dummy");
 }
 
 static void V_(Thread& th, Prim* prim)
@@ -4205,7 +4207,7 @@ static void skipWhile_(Thread& th, Prim* prim)
 						if (a->isV()) {
 							for (int64_t j = 0; j < remain; ++j) a2->v()[j] = a->v()[j+i];
 						} else {
-							memcpy(a2->v(), a->v() + i, remain * a->elemSize());
+							memcpy(a2->z(), a->z() + i, remain * a->elemSize());
 						}
                     }
                     return;
@@ -5698,13 +5700,14 @@ static void sgram_(Thread& th, Prim* prim)
 	}
 
 	char path[1024];
+	auto tempDir = std::filesystem::temp_directory_path().string();
 	if (filename.isString()) {
 		const char* sgramDir = getenv("SAPF_SPECTROGRAMS");
-		if (!sgramDir || strlen(sgramDir)==0) sgramDir = "/tmp";
+		if (!sgramDir || strlen(sgramDir)==0) sgramDir = tempDir.c_str();
 		snprintf(path, 1024, "%s/%s-%d.jpg", sgramDir, ((String*)filename.o())->s, (int)floor(dBfloor + .5));
 	} else {
 		int32_t count = ++gSpectrogramFileCount;
-		snprintf(path, 1024, "/tmp/sapf-%s-%04d.jpg", gSessionTime, count);
+		snprintf(path, 1024, "%s/sapf-%s-%04d.jpg", tempDir.c_str(), gSessionTime, count);
 	}
 
 
@@ -5714,7 +5717,7 @@ static void sgram_(Thread& th, Prim* prim)
 	double* z = array->z();
 	spectrogram((int)n, z, 3200, 11, path, -dBfloor);
 	
-	{
+	if (vm.openFiles) {
 		char cmd[1100];
 		snprintf(cmd, 1100, "open \"%s\"", path);
 		system(cmd);
@@ -6111,24 +6114,27 @@ static void add_(Thread& th, Prim* prim)
 	}
 }
 
+// A list can start with empty chunks, e.g. the result of `[] [1 2] $`.
+static bool isEmptyList(Thread& th, List* list)
+{
+	list->force(th);
+	while (!list->mArray->size() && list->nextp()) {
+		list = list->nextp();
+		list->force(th);
+	}
+	return list->isEnd();
+}
+
 static void empty_(Thread& th, Prim* prim)
 {
-	P<List> list = th.popList("head : list");
-	list->force(th);
-	
-	P<Array> array = list->mArray;
-	int64_t size = array->size();
-	th.pushBool(size==0);
+	P<List> list = th.popList("empty : list");
+	th.pushBool(isEmptyList(th, list()));
 }
 
 static void nonempty_(Thread& th, Prim* prim)
 {
-	P<List> list = th.popList("head : list");
-	list->force(th);
-	
-	P<Array> array = list->mArray;
-	int64_t size = array->size();
-	th.pushBool(size!=0);
+	P<List> list = th.popList("nonempty : list");
+	th.pushBool(!isEmptyList(th, list()));
 }
 
 static void head_(Thread& th, Prim* prim)
@@ -7748,9 +7754,9 @@ void AddStreamOps()
 	DEF(muss, 1, 1, "(a --> b) puts a finite sequence into a random order.")
 
 	DEF(at, 2, 1, "(seq index(es) --> value(s)) looks up item(s) in sequence at index(es). out of range indexes return zero.") 
-	DEF(wrapAt, 2, 1, "(seq index(es) --> value(s)) looks up item(s) in sequence at index(es). out of range indexes return the value at the end point.") 
-	DEF(foldAt, 2, 1, "(seq index(es) --> value(s)) looks up item(s) in sequence at index(es). out of range indexes return the items from the cyclic sequence.") 
-	DEF(clipAt, 2, 1, "(seq index(es) --> value(s)) looks up item(s) in sequence at index(es). out of range indexes return items from the cyclic mirrored sequence.") 
+	DEF(wrapAt, 2, 1, "(seq index(es) --> value(s)) looks up item(s) in sequence at index(es). out of range indexes return the items from the cyclic sequence.") 
+	DEF(foldAt, 2, 1, "(seq index(es) --> value(s)) looks up item(s) in sequence at index(es). out of range indexes return items from the cyclic mirrored sequence.") 
+	DEF(clipAt, 2, 1, "(seq index(es) --> value(s)) looks up item(s) in sequence at index(es). out of range indexes return the value at the end point.") 
 	DEF(degkey, 2, 1, "(degree scale --> converts scale degree(s) to keys, given a scale");
 	DEF(keydeg, 2, 1, "(key scale --> converts key(s) to scale degree(s), given a scale");
 

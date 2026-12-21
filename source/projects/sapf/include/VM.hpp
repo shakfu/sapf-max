@@ -21,44 +21,69 @@
 #include "symbol.hpp"
 #include "rgen.hpp"
 #include <vector>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#ifndef PATH_MAX
+#define PATH_MAX 260
+#endif
+#else
 #include <sys/time.h>
+#endif
 #include <atomic>
 #include <climits>
+#include <mutex>
 
-#define USE_LIBEDIT 1
-
-#if USE_LIBEDIT
-#include <histedit.h>
+#ifndef USE_REPLXX
+#define USE_REPLXX 1
 #endif
 
-extern pthread_mutex_t gHelpMutex;
+#if USE_REPLXX
+extern "C" {
+#include "replxx.h"
+}
+#endif
+
+extern std::mutex gHelpMutex;
+
+// Set by a host to stop a running evaluation: the interpreter throws errInterrupted at its next opcode
+// or list step. The host clears it before the next evaluation.
+extern std::atomic<bool> gInterrupt;
+// Set on a host's audio thread: an interrupt stops evaluations, not the players already sounding.
+extern thread_local bool gIgnoreInterrupt;
+inline void checkInterrupt()
+{
+	if (gInterrupt.load(std::memory_order_relaxed) && !gIgnoreInterrupt) throw errInterrupted;
+}
 
 class Unlocker
 {
-	pthread_mutex_t* mLock;
+	std::mutex* mLock;
 public:
-	Unlocker(pthread_mutex_t* inLock) : mLock(inLock)
+	Unlocker(std::mutex* inLock) : mLock(inLock)
 	{
-		pthread_mutex_unlock(mLock);
+		mLock->unlock();
 	}
-	~Unlocker() 
-	{ 
-		pthread_mutex_lock(mLock); 
+	~Unlocker()
+	{
+		mLock->lock();
 	}
 };
 
 
 class Locker
 {
-	pthread_mutex_t* mLock;
+	std::mutex* mLock;
 public:
-	Locker(pthread_mutex_t* inLock) : mLock(inLock)
+	Locker(std::mutex* inLock) : mLock(inLock)
 	{
-		pthread_mutex_lock(mLock); 
+		mLock->lock();
 	}
-	~Locker() 
-	{ 
-		pthread_mutex_unlock(mLock);
+	~Locker()
+	{
+		mLock->unlock();
 	}
 };
 
@@ -158,10 +183,9 @@ public:
 	bool fromString;
 	
 	// edit line
-#if USE_LIBEDIT
-	EditLine *el;
-	History *myhistory;
-	HistEvent ev;
+#if USE_REPLXX
+	Replxx* replxx;
+	char* currentLine;  // our copy with added newline
 	char historyfilename[PATH_MAX];
 #endif
 	const char *line;
@@ -313,6 +337,7 @@ class VM
 public:
 	const char* prelude_file;
 	const char* log_file;
+	bool openFiles = true;  // open written files and help files in their default app (system())
 	
 	P<GTable> builtins;
 		
@@ -394,6 +419,8 @@ public:
 	~VM();
 	
 	void setSampleRate(double inSampleRate);
+	
+	void setBlockSize(int inBlockSize);  // a positive multiple of kDefaultControlBlockSize; else unchanged
 	
 	V def(Arg key, Arg value);
 	V def(const char* name, Arg value);
@@ -553,7 +580,8 @@ public:
 
 
 uint64_t timeseed();
-void loadFile(Thread& th, const char* filename);
+// Returns false if the file cannot be opened, fails to compile, or throws.
+bool loadFile(Thread& th, const char* filename);
 
 
 class UseRate

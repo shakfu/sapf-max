@@ -34,4 +34,11 @@ endif()
 set(CMAKE_CXX_FLAGS_DEBUG "-g")
 set(CMAKE_CXX_FLAGS_RELEASE "-O3")
 
+# Engine only: Max drives audio through MaxAudioBackend, so no device backends or REPL line editing.
+# Set here rather than patching src/engine/CMakeLists.txt, which stays identical to upstream sapf.
+set(SAPF_REPLXX OFF)
+set(SAPF_USE_RTAUDIO OFF)
+set(SAPF_USE_RTMIDI OFF)
+set(SAPF_USE_ALSA OFF)
+
 add_subdirectory(src/engine)
