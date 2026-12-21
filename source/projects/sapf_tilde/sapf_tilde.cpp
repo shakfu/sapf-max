@@ -59,6 +59,9 @@ typedef struct _sapf {
     // Verbose mode for debug output (exposed as attribute)
     long verbose;
 
+    // Requested SAPF engine block size (@blocksize); only the first instance's value is applied
+    long blockSize;
+
     // Last successful code for bang retriggering
     char lastCode[CODE_BUFFER_SIZE];
 
@@ -82,6 +85,7 @@ void sapf_clear(t_sapf* x);
 void sapf_stop(t_sapf* x);
 void sapf_bang(t_sapf* x);
 void sapf_dspstate(t_sapf* x, long state);
+t_max_err sapf_blocksize_set(t_sapf* x, void* attr, long argc, t_atom* argv);
 
 // Helper function to output stack contents to text outlet
 void outputStackToTextOutlet(t_sapf* x);
@@ -95,6 +99,11 @@ static bool gSapfEngineInitialized = false;
 // Track the global sample rate to detect conflicts between instances
 // SAPF's VM is a singleton, so all instances must use the same sample rate
 static double gConfiguredSampleRate = 0.0;
+
+// Engine block size. Also the adc latency in frames. Fixed when the engine starts:
+// each SAPF Thread copies the rate when created, so a later change would miss existing instances.
+static const long kSapfDefaultBlockSize = 256;
+static long gConfiguredBlockSize = 0;
 
 // Routes SAPF's sapf_post() output to the Max console. SAPF posts line fragments
 // (e.g. "stack : " then each item), so text is buffered until a newline.
@@ -116,7 +125,7 @@ static void sapfPostToMax(const char* text, void*)
 }
 
 // Initialize the SAPF engine (called once globally)
-void initSapfEngine()
+void initSapfEngine(long blockSize)
 {
     if (gSapfEngineInitialized)
         return;
@@ -131,6 +140,7 @@ void initSapfEngine()
         config.preludeFile = nullptr;  // Will be loaded per-instance if needed
         config.logFile = nullptr;
         config.enableManta = false;  // Disable Manta in Max context
+        config.blockSize = (int)blockSize;
 
         // Before initialize(), so messages posted during startup reach the console
         SapfSetPostHook(sapfPostToMax, nullptr);
@@ -145,7 +155,8 @@ void initSapfEngine()
         RegisterMaxAudioPrimitives();
 
         gSapfEngineInitialized = true;
-        post("sapf~: SAPF engine initialized (version %s)", engine.versionString());
+        gConfiguredBlockSize = blockSize;
+        post("sapf~: SAPF engine initialized (version %s, block size %ld)", engine.versionString(), blockSize);
 
     } catch (const std::exception& e) {
         error("sapf~: Error initializing SAPF engine: %s", e.what());
@@ -188,6 +199,12 @@ void ext_main(void* r)
     CLASS_ATTR_FILTER_CLIP(c, "verbose", 0, 1);
     CLASS_ATTR_SAVE(c, "verbose", 0);  // Save with patcher
 
+    // Engine block size: a multiple of 128. Read when the first sapf~ starts the engine.
+    CLASS_ATTR_LONG(c, "blocksize", 0, t_sapf, blockSize);
+    CLASS_ATTR_STYLE_LABEL(c, "blocksize", 0, "text", "Engine Block Size (first instance only)");
+    CLASS_ATTR_ACCESSORS(c, "blocksize", NULL, sapf_blocksize_set);
+    CLASS_ATTR_SAVE(c, "blocksize", 0);
+
     class_dspinit(c);
     class_register(CLASS_BOX, c);
     sapf_class = c;
@@ -213,6 +230,8 @@ void* sapf_new(t_symbol* s, long argc, t_atom* argv)
 
         // Initialize verbose mode (can be changed via attribute)
         x->verbose = 0;
+        x->blockSize = kSapfDefaultBlockSize;
+        attr_args_process(x, (short)argc, argv);
 
         // MSP inlets: create signal inlets for audio input
         dsp_setup((t_pxobject*)x, (int)x->numInputChannels);
@@ -230,7 +249,9 @@ void* sapf_new(t_symbol* s, long argc, t_atom* argv)
 
         try {
             // Initialize SAPF engine (only once globally)
-            initSapfEngine();
+            initSapfEngine(x->blockSize);
+            if (gSapfEngineInitialized)
+                x->blockSize = gConfiguredBlockSize;  // show the value in effect
 
             // Create main execution thread
             x->mainThread = new Thread();
@@ -489,6 +510,7 @@ void sapf_status(t_sapf* x)
 
     post("sapf~: DSP: %s", x->dspRunning ? "running" : "stopped");
     post("sapf~: Sample rate: %.1f Hz", x->currentSampleRate);
+    post("sapf~: Engine block size: %ld samples (adc latency)", gConfiguredBlockSize);
     post("sapf~: Channels: %ld in, %ld out", x->numInputChannels, x->numOutputChannels);
     post("sapf~: Buffer size: %ld samples", x->bufferSize);
 
@@ -883,3 +905,26 @@ void sapf_dspstate(t_sapf* x, long state)
     }
 }
 
+
+// @blocksize setter: rejects values the engine would refuse, and warns when the engine
+// already runs at a different block size, since that value cannot change until Max restarts.
+t_max_err sapf_blocksize_set(t_sapf* x, void* attr, long argc, t_atom* argv)
+{
+    if (argc < 1 || !argv)
+        return MAX_ERR_NONE;
+
+    long n = atom_getlong(argv);
+    if (n <= 0 || n % kDefaultControlBlockSize) {
+        object_error((t_object*)x, "blocksize %ld must be a positive multiple of %d; using %ld",
+                     n, kDefaultControlBlockSize, x->blockSize);
+        return MAX_ERR_NONE;
+    }
+    x->blockSize = n;
+
+    if (gSapfEngineInitialized && n != gConfiguredBlockSize) {
+        object_warn((t_object*)x, "blocksize %ld ignored: the SAPF engine already runs at %ld. "
+                    "It is fixed by the first sapf~ created; restart Max to change it.",
+                    n, gConfiguredBlockSize);
+    }
+    return MAX_ERR_NONE;
+}

@@ -15,7 +15,9 @@ All notable changes to the sapf~ Max external will be documented in this file.
 
 ### Changed
 - Re-synced the embedded SAPF engine (`include/`, `src/engine/`, language `.txt` files) with standalone sapf `aabbab2`, from `d983ecc`. The only local patch is the `sapf_post()` rename. Device backends and replxx are switched off in `source/projects/sapf/CMakeLists.txt`, so `src/engine/CMakeLists.txt` stays identical to upstream.
-- `adc`/`adcn` now come from upstream's `MaxAudioBackend`, which reads input through a frame-indexed FIFO. Input is bit-exact at any Max vector size, with a fixed latency equal to the engine block size (512 frames by default).
+- `adc`/`adcn` now come from upstream's `MaxAudioBackend`, which reads input through a frame-indexed FIFO. Input is bit-exact at any Max vector size, with a fixed latency equal to the engine block size.
+- New `@blocksize` attribute sets the SAPF engine block size, which is also the `adc` latency. The default is 256, down from 512: 5.3 ms at 48 kHz instead of 10.7 ms. 256 because `sapf~` serves both live input and synthesis. Measured CPU relative to 512 is 1.3x to 2x at 128. The first `sapf~` created fixes the value, because each SAPF `Thread` copies the rate when created; later instances asking for another value get a warning. `n kr`/`n krc` need `n` to divide the block size.
+- `@` attributes in the object box are now applied at creation (`attr_args_process` was missing), including `@verbose`.
 - Renamed SAPF library's `post()` function to `sapf_post()` to avoid collision with Max SDK's `post()` function
 - Changed message handling from `code` prefix to direct SAPF code input via `anything` method
 - Added `list` method handler to support messages starting with numbers (e.g., `5 5 +`)

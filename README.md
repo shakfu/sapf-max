@@ -65,6 +65,7 @@ Arguments: `[sapf~ num_outputs num_inputs]` (both 1-8, default 2)
 | `inputs` | int (read-only) | Number of input channels |
 | `outputs` | int (read-only) | Number of output channels |
 | `verbose` | bool | Enable verbose debug output |
+| `blocksize` | int | SAPF engine block size, a multiple of 128 (default 256). Set it at creation, e.g. `[sapf~ 2 2 @blocksize 128]`. The first `sapf~` created fixes it for all instances until Max restarts. |
 
 ## Message API
 
@@ -124,7 +125,7 @@ SAPF uses reverse Polish notation (RPN) - arguments come before operations.
 2 adcn play                    // Pass through stereo input
 ```
 
-Input reaches SAPF 512 samples late (10.7 ms at 48 kHz), at any Max vector size. The delay equals the SAPF engine block size.
+Input reaches SAPF one engine block late, at any Max vector size: 256 samples (5.3 ms at 48 kHz) by default. Set `@blocksize 128` for 2.7 ms at up to 2x CPU, or `@blocksize 512` for 10.7 ms and the lowest CPU. `n kr` and `n krc` need `n` to divide the block size.
 
 ### Filters
 
