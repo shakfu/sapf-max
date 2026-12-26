@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.19)
 
 string(REGEX REPLACE "(.*)/" "" THIS_FOLDER_NAME "${CMAKE_CURRENT_SOURCE_DIR}")
+# Before project(), which defines it as empty; max-sdk-base then leaves it so.
+set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version")
 project(${THIS_FOLDER_NAME})
 
 option(C74_BUILD_FAT "Build Universal Externals" OFF) # not supported (you're on your own! :-)
@@ -78,7 +80,7 @@ enable_testing()
 # The sapf engine, before the projects: sapf_tilde links it, and sapf_code's vocabulary test runs it.
 add_subdirectory(source/projects/sapf sapf)
 
-# mx-code (vendored at mx-code-adapters' pinned commit): the editor that sapf_code builds on.
+# mx-code (submodule): the editor that sapf_code builds on.
 set(MAX_SDK_BASE ${CMAKE_CURRENT_SOURCE_DIR}/source/max-sdk-base)
 add_subdirectory(source/thirdparty/mx-code mx-code)
 

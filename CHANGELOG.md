@@ -9,7 +9,7 @@ All notable changes to the sapf~ Max external will be documented in this file.
 - `code <text>` message: compiles one symbol unchanged. Plain messages lose code, because Max splits them at `;` and `,` and handles quotes itself.
 - `make test`.
 - Help patchers `help/sapf_code.maxhelp` and `help/sapf_repl.maxhelp`.
-- `[sapf_repl]`, a console for `[sapf~]` on mx-code's console box. It links to a `[sapf~]` by name, not by patch cord, so output, errors and the stack go to its transcript rather than the Max console. Return submits once brackets and strings close, as sapf's lexer reads them. `source/thirdparty/mx-code` is a copy of mx-code `ce7d51c`, which adds the console library.
+- `[sapf_repl]`, a console for `[sapf~]` on mx-code's console box. It links to a `[sapf~]` by name, not by patch cord, so output, errors and the stack go to its transcript rather than the Max console. Return submits once brackets and strings close, as sapf's lexer reads them.
 - `@name` attribute on `[sapf~]`, fixed at creation, and the hidden methods `repl_abi`, `repl_run`, `repl_interrupt` that `[sapf_repl]` calls (`sapf_repl_abi.h`). A name over a patch cord, because a cord would carry only Max messages: the console needs a return status, captured output and an interrupt from another thread.
 - **Audio input support**: New `adc` and `adcn` primitives to read audio from Max inlet
   - `0 adc` - Read from first input channel (returns signal)
@@ -20,6 +20,7 @@ All notable changes to the sapf~ Max external will be documented in this file.
 - Thread synchronization mutex for safe message/audio thread interaction
 
 ### Changed
+- `source/max-sdk-base` and `source/thirdparty/mx-code` are now submodules instead of copied files. `max-sdk-base` moves to `c03a292`, which no longer sets a minimum macOS version, so `CMakeLists.txt` sets 11.0. After cloning or pulling, run `git submodule update --init`.
 - Re-synced the embedded SAPF engine (`include/`, `src/engine/`, language `.txt` files) with standalone sapf `aabbab2`, from `d983ecc`. The only local patch is the `sapf_post()` rename. Device backends and replxx are switched off in `source/projects/sapf/CMakeLists.txt`, so `src/engine/CMakeLists.txt` stays identical to upstream.
 - `adc`/`adcn` now come from upstream's `MaxAudioBackend`, which reads input through a frame-indexed FIFO. Input is bit-exact at any Max vector size, with a fixed latency equal to the engine block size.
 - New `@blocksize` attribute sets the SAPF engine block size, which is also the `adc` latency. The default is 256, down from 512: 5.3 ms at 48 kHz instead of 10.7 ms. 256 because `sapf~` serves both live input and synthesis. Measured CPU relative to 512 is 1.3x to 2x at 128. The first `sapf~` created fixes the value, because each SAPF `Thread` copies the rate when created; later instances asking for another value get a warning. `n kr`/`n krc` need `n` to divide the block size.
