@@ -88,7 +88,7 @@ code "[100 200] 0 sinosc .1 * play"
 
 ### Editor: sapf_code
 
-`[sapf_code]` is a code editor box, connected to the left inlet of `[sapf~]`. It highlights SAPF and completes built-in and prelude words. The status bar shows the help of the word under the caret. Shift-Return sends the line, Cmd-Return the paragraph, Cmd-Shift-Return the document, and `bang` sends the document. It is built on [mx-code](https://github.com/shakfu/mx-code); `source/thirdparty/mx-code` is a copy of mx-code commit `21314b1`. The adapters are developed in [mx-code-adapters](https://github.com/shakfu/mx-code-adapters) and copied here with its `make sync HOST=../sapf-max ADAPTERS="sapf_code sapf_repl"`.
+`[sapf_code]` is a code editor box, connected to the left inlet of `[sapf~]`. It highlights SAPF and completes built-in and prelude words. The status bar shows the help of the word under the caret. Shift-Return sends the line, Cmd-Return the paragraph, Cmd-Shift-Return the document, and `bang` sends the document. It is built on [mx-code](https://github.com/shakfu/mx-code); `source/thirdparty/mx-code` is a copy of mx-code commit `ce7d51c`. The adapters are developed in [mx-code-adapters](https://github.com/shakfu/mx-code-adapters) and copied here with its `make sync HOST=../sapf-max ADAPTERS="sapf_code sapf_repl"`.
 
 ### Console: sapf_repl
 
