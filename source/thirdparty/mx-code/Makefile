@@ -4,6 +4,7 @@ PROJECTS := $(SRCDIR)/projects
 PKG_NAME = mx-code
 MAX_VERSIONS := 8 9
 BUILD ?= build
+PYTEST ?= $(shell command -v pytest >/dev/null 2>&1 && echo pytest || echo "uv run --with pytest pytest")
 
 .PHONY: all build test grammar link setup update-submodules clean
 
@@ -14,6 +15,7 @@ build:
 
 test: build
 	@cd $(BUILD) && ctest -C Release --output-on-failure
+	@$(PYTEST) -q scripts/tests
 
 # Regenerates the TsSyntax test grammar (needs the tree-sitter CLI).
 grammar:

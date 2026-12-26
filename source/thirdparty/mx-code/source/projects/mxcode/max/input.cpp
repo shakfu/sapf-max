@@ -282,7 +282,7 @@ long mxc::key(t_mxcode *x, t_object *patcherview, long keycode, long modifiers, 
 
 namespace {
 
-enum MenuId { MUndo = 1, MRedo, MCut, MCopy, MPaste, MDelete, MSelectAll, MSave, MLoad };
+enum MenuId { MUndo = 1, MRedo, MCut, MCopy, MPaste, MDelete, MSelectAll, MSave, MLoad, MAction };
 
 t_pt screen_point(t_mxcode *x, t_object *pv, t_pt pt) {
 	t_rect r;
@@ -313,8 +313,13 @@ void context_menu(t_mxcode *x, t_object *pv, t_pt pt) {
 	jpopupmenu_additem(m, MDelete, "Delete", nullptr, 0, ro || !sel, nullptr);
 	jpopupmenu_additem(m, MSelectAll, "Select All", nullptr, 0, ed.length() == 0, nullptr);
 	jpopupmenu_addseparator(m);
-	jpopupmenu_additem(m, MSave, has_file ? spec().save_label : spec().save_as_label, nullptr, 0, 0, nullptr);
-	jpopupmenu_additem(m, MLoad, spec().load_label, nullptr, 0, ro, nullptr);
+	const std::vector<Action> actions = x->lang->actions();
+	for (size_t i = 0; i < actions.size(); ++i)
+		jpopupmenu_additem(m, MAction + (int)i, actions[i].label.c_str(), nullptr, 0, !actions[i].enabled, nullptr);
+	if (actions.empty()) {
+		jpopupmenu_additem(m, MSave, has_file ? spec().save_label : spec().save_as_label, nullptr, 0, 0, nullptr);
+		jpopupmenu_additem(m, MLoad, spec().load_label, nullptr, 0, ro, nullptr);
+	}
 	const long id = st.id;
 	const int choice = jpopupmenu_popup(m, screen_point(x, pv, pt), 0);
 	jpopupmenu_destroy(m);
@@ -352,6 +357,8 @@ void context_menu(t_mxcode *x, t_object *pv, t_pt pt) {
 		menu_load(x);
 		return;
 	default:
+		if (choice >= MAction)
+			queue_action(x, actions[(size_t)(choice - MAction)].id);
 		return;
 	}
 	finish(x, before, Popup::Close, false);
@@ -364,6 +371,18 @@ void drag_select(t_mxcode *x, const Geom &g) {
 	st.ed.set_caret(hit(x, g, st.mouse_x, y, false), true);
 	if (st.ed.caret() != caret0)
 		after_move(x);
+}
+
+/* The enabled title bar button under a point, or 0. */
+int action_at(t_mxcode *x, const Geom &g, t_pt pt) {
+	return pt.y >= 0 && pt.y < g.title_h ? button_at(title_buttons(x, g), pt.x) : 0;
+}
+
+void hover(t_mxcode *x, int action) {
+	if (x->st->hover_action != action) {
+		x->st->hover_action = action;
+		redraw(x);
+	}
 }
 
 bool in_text(const Geom &g, t_pt pt) { return pt.y >= g.title_h && pt.y < g.h - g.status_h && pt.x < g.sb_x; }
@@ -386,6 +405,7 @@ void mxc::mousedown(t_mxcode *x, t_object *patcherview, t_pt pt, long modifiers)
 		return;
 	}
 	if (pt.y < g.title_h || pt.y >= g.h - g.status_h) {
+		st.pressed_action = st.hover_action = action_at(x, g, pt);
 		redraw(x);
 		return;
 	}
@@ -436,6 +456,10 @@ void mxc::mousedrag(t_mxcode *x, t_object *patcherview, t_pt pt, long modifiers)
 	const Geom g = sync_layout(x);
 	st.mouse_x = pt.x;
 	st.mouse_y = pt.y;
+	if (st.pressed_action) {
+		hover(x, action_at(x, g, pt));
+		return;
+	}
 	if (st.thumb_drag) {
 		st.layout.drag_thumb(pt.y - g.view_y - st.thumb_grab, g.view_h);
 		redraw(x);
@@ -477,6 +501,12 @@ void mxc::mouseup(t_mxcode *x, t_object *patcherview, t_pt pt, long modifiers) {
 	st.thumb_drag = false;
 	st.autoscroll = false;
 	clock_unset(st.scroll_clock);
+	if (st.pressed_action) {
+		view_size(x, patcherview);
+		if (action_at(x, geometry(x, st.box_w, st.box_h), pt) == st.pressed_action)
+			queue_action(x, st.pressed_action);
+		st.pressed_action = 0;
+	}
 	redraw(x);
 }
 
@@ -489,10 +519,13 @@ void mxc::mousemove(t_mxcode *x, t_object *patcherview, t_pt pt, long modifiers)
 		return;
 	view_size(x, patcherview);
 	const Geom g = geometry(x, x->st->box_w, x->st->box_h);
+	hover(x, action_at(x, g, pt));
 	jmouse_setcursor(patcherview, (t_object *)x, in_text(g, pt) ? JMOUSE_CURSOR_IBEAM : JMOUSE_CURSOR_ARROW);
 }
 
 void mxc::mouseleave(t_mxcode *x, t_object *patcherview, t_pt pt, long modifiers) {
+	if (x->st)
+		hover(x, 0);
 	jmouse_setcursor(patcherview, (t_object *)x, JMOUSE_CURSOR_ARROW);
 }
 

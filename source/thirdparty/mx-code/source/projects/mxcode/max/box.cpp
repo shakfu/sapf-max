@@ -253,7 +253,7 @@ Geom mxc::geometry(t_mxcode *x, double w, double h) {
 	Geom g;
 	g.w = w;
 	g.h = h;
-	g.title_h = x->titlebar ? m.lh : 0;
+	g.title_h = !x->titlebar ? 0 : x->lang->actions().empty() ? m.lh : m.lh + 8;
 	g.status_h = x->statusbar ? m.lh + 4 : 0;
 	if (x->linenumbers) {
 		int n = x->st->ed.line_count(), d = 1;
@@ -270,6 +270,12 @@ Geom mxc::geometry(t_mxcode *x, double w, double h) {
 	g.view_h = std::max(0.0, h - g.title_h - g.status_h);
 	g.cols = x->wrap ? std::max(1, (int)std::floor((g.text_r - g.text_x) / m.cw)) : 0;
 	return g;
+}
+
+std::vector<Button> mxc::title_buttons(t_mxcode *x, const Geom &g) {
+	if (g.title_h <= 0)
+		return {};
+	return place_buttons(x->lang->actions(), kPadX, g.w - kPadX, x->st->m.cw, 7, 5);
 }
 
 Geom mxc::sync_layout(t_mxcode *x) {
@@ -322,6 +328,25 @@ void mxc::after_edit(t_mxcode *x) {
 		clock_fdelay(st.write_clock, 400);
 	}
 	x->lang->on_edit();
+}
+
+/* ---- actions ---- */
+
+/* Class level: an action may free the box that asked for it. */
+static t_qelem *s_action_qelem = nullptr;
+static std::vector<std::pair<long, int>> s_actions; /* box id, action id; main thread */
+
+static void run_actions(void *) {
+	const auto pending = std::move(s_actions);
+	s_actions.clear();
+	for (const auto &p : pending)
+		if (t_mxcode *x = find_box(p.first))
+			x->lang->action(p.second);
+}
+
+void mxc::queue_action(t_mxcode *x, int id) {
+	s_actions.emplace_back(x->st->id, id);
+	qelem_set(s_action_qelem);
 }
 
 /* ---- clocks ---- */
@@ -528,6 +553,33 @@ static void reset_text(t_mxcode *x, const std::string &text, const std::string &
 	st.goal = -1;
 	st.blinking = false;
 	x->lang->on_text_reset(path);
+}
+
+void mxc::replace_text(t_mxcode *x, const std::string &text, bool undo) {
+	State &st = *x->st;
+	const std::string t = normalize_newlines(text);
+	if (!undo)
+		reset_text(x, t, "");
+	else if (t != st.ed.text()) {
+		/* Only the part that differs: undo selects what it restores. */
+		const std::string &old = st.ed.text();
+		const int caret = st.ed.caret(), n = (int)std::min(old.size(), t.size());
+		int head = 0, tail = 0;
+		while (head < n && old[(size_t)head] == t[(size_t)head])
+			++head;
+		head = utf8_snap(old, head);
+		while (tail < n - head && old[old.size() - 1 - (size_t)tail] == t[t.size() - 1 - (size_t)tail])
+			++tail;
+		while (tail > 0 && utf8_snap(old, (int)old.size() - tail) != (int)old.size() - tail)
+			--tail;
+		st.comp.close();
+		st.ed.select(head, (int)old.size() - tail);
+		st.ed.insert(t.substr((size_t)head, t.size() - (size_t)head - (size_t)tail));
+		st.ed.set_caret(caret);
+		after_edit(x);
+		reveal_caret(x);
+	}
+	redraw(x);
 }
 
 /* Reads @file into the editor; on failure the document is unchanged. */
@@ -788,6 +840,7 @@ t_class *mxc::register_class(const Spec &spec) {
 	s_key_caret = gensym((n + "_caret").c_str());
 	s_key_scroll = gensym((n + "_scroll").c_str());
 	jpatcher_syms_init();
+	s_action_qelem = (t_qelem *)qelem_new(nullptr, (method)run_actions);
 
 	const long size = spec.size > 0 ? spec.size : (long)sizeof(t_mxcode);
 	t_class *c = class_new(spec.name, (method)mxcode_new, (method)mxcode_free, size, 0L, A_GIMME, 0);

@@ -162,13 +162,26 @@ struct Painter {
 		hline(color(x, RoleText, 0.12), 0, gm.w, gm.title_h - 0.5);
 
 		const std::string right = x->lang->title_right();
-		const double base = st.m.base;
+		const double base = (gm.title_h - lh()) / 2 + st.m.base;
 		const t_jrgba dim = color(x, RoleText, 0.55);
+		double left = kPadX;
+		for (const Button &b : title_buttons(x, gm)) {
+			const bool on = b.action.enabled, hot = on && st.hover_action == b.action.id;
+			const bool down = hot && st.pressed_action == b.action.id;
+			t_jrgba k = color(x, RoleText, down ? 0.30 : hot ? 0.18 : on ? 0.09 : 0.04);
+			jgraphics_set_source_jrgba(g, &k);
+			jgraphics_rectangle_rounded(g, b.x, 3, b.w, gm.title_h - 7, 5, 5);
+			jgraphics_fill(g);
+			show(color(x, RoleText, on ? 0.9 : 0.3), b.x + (b.w - cells(b.action.label) * cw()) / 2, base,
+				 b.action.label);
+			left = b.x + b.w + 2 * kPadX;
+		}
 		const double rx = gm.w - kPadX - cells(right) * cw();
-		show(dim, rx, base, right);
+		if (left == kPadX || left <= rx)
+			show(dim, rx, base, right);
 		const std::string name = x->lang->title_name();
-		if (!name.empty() && kPadX + (cells(name) + 2) * cw() < rx)
-			show(dim, kPadX, base, name);
+		if (!name.empty() && left + (cells(name) + 2) * cw() < rx)
+			show(dim, left, base, name);
 	}
 
 	void gutter() {

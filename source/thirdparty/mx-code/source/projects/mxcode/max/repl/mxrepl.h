@@ -120,6 +120,8 @@ t_class *register_class(const Spec &s); /* from ext_main */
 /* ---- for adapters ---- */
 
 void set_vocabulary(t_mxrepl *x, std::vector<CompletionItem> items); /* Tab words that need no link */
+/* After output that arrives once run() has returned: ends its line, scrolls to it, repaints. */
+void show_end(t_mxrepl *x);
 std::string sym_str(t_symbol *s);
 /* Message arguments as code: one symbol verbatim, else atoms joined with spaces. */
 std::string code_text(long argc, t_atom *argv);

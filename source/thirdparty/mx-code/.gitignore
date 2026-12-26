@@ -59,3 +59,7 @@ dkms.conf
 # Build output
 build/
 externals/
+
+# Python
+__pycache__/
+.pytest_cache/

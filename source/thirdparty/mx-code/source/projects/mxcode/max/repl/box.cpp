@@ -204,6 +204,14 @@ Completeness repl::completeness(t_mxrepl *x, const std::string &code) {
 	return x->lang->link() == Link::Ok ? x->lang->completeness(code) : Completeness::Unknown;
 }
 
+void repl::show_end(t_mxrepl *x) {
+	State &st = *x->st;
+	st.tr.end_run();
+	sync_layout(x);
+	st.stack.scroll().set_scroll(st.stack.scroll().max_scroll());
+	redraw(x);
+}
+
 void repl::submit_code(t_mxrepl *x, const std::string &raw) {
 	State &st = *x->st;
 	const std::string code = rtrim(normalize_newlines(raw));
@@ -235,11 +243,8 @@ void repl::submit_code(t_mxrepl *x, const std::string &raw) {
 
 	if (status == RunStatus::Busy)
 		st.tr.info("busy: a run is already active");
-	st.tr.end_run();
 	st.focus = PartInput;
-	sync_layout(x);
-	st.stack.scroll().set_scroll(st.stack.scroll().max_scroll());
-	redraw(x);
+	show_end(x);
 }
 
 void repl::submit_input(t_mxrepl *x) {

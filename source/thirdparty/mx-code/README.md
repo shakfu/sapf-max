@@ -37,11 +37,23 @@ set(MAX_SDK_BASE ${CMAKE_CURRENT_SOURCE_DIR}/source/max-sdk-base)
 add_subdirectory(source/thirdparty/mx-code)
 ```
 
+## Updating the projects that use mx-code
+
+After pushing a change here, `scripts/update_hosts.py` moves every repository beside this one that has `source/thirdparty/mx-code`, as a submodule or as copied files, to `origin/main`:
+
+```sh
+scripts/update_hosts.py check                  # where each one is; changes nothing
+scripts/update_hosts.py update                 # move them; --test also runs `make test` in each
+scripts/update_hosts.py update py ../joy-max   # only these
+```
+
+It never stages or commits. It skips a repository whose copy of mx-code has local changes.
+
 ## Writing an adapter
 
 See `source/projects/mxcode/max/mxcode.h` and `source/projects/mx.code/`. An external:
 
-1. subclasses `mxc::Language`: its `Syntax` (usually a `TsSyntax` with the grammar and highlight query), and overrides for keys, emitted messages, title, status bar and diagnostics as needed;
+1. subclasses `mxc::Language`: its `Syntax` (usually a `TsSyntax` with the grammar and highlight query), and overrides for keys, emitted messages, title, title bar buttons (`actions`), status bar and diagnostics as needed;
 
 2. optionally extends `t_mxcode`, as its first member, for its own attributes, registered in `Spec::init`;
 

@@ -9,7 +9,7 @@
             "modernui": 1
         },
         "classnamespace": "box",
-        "rect": [ 100.0, 100.0, 880.0, 460.0 ],
+        "rect": [ 100.0, 100.0, 861.0, 465.0 ],
         "boxes": [
             {
                 "box": {
@@ -103,7 +103,7 @@
                     "numinlets": 2,
                     "numoutlets": 1,
                     "outlettype": [ "" ],
-                    "patching_rect": [ 460.0, 134.0, 52.0, 22.0 ],
+                    "patching_rect": [ 460.0, 102.0, 52.0, 22.0 ],
                     "text": "themes"
                 }
             },
@@ -113,7 +113,7 @@
                     "maxclass": "comment",
                     "numinlets": 1,
                     "numoutlets": 0,
-                    "patching_rect": [ 516.0, 134.0, 260.0, 20.0 ],
+                    "patching_rect": [ 516.0, 102.0, 203.0, 20.0 ],
                     "text": "lists the themes in the Max console"
                 }
             },
@@ -155,18 +155,18 @@
                     "maxclass": "comment",
                     "numinlets": 1,
                     "numoutlets": 0,
-                    "patching_rect": [ 460.0, 170.0, 380.0, 141.0 ],
+                    "patching_rect": [ 460.0, 134.0, 358.0, 141.0 ],
                     "text": "Keys\nShift-Return  line or selection\nCmd-Return  block or selection (a line here)\nCmd-Shift-Return  everything, or the selection\nTab / Shift-Tab  complete, indent / outdent\nUp, Down, Return  move in and accept the popup; Esc closes it\nCmd-A C X V Z, Shift-Cmd-Z  select all, clipboard, undo, redo\nAlt-arrows  by word; Cmd-arrows  line or document ends\nRight-click  edit menu, Save / Open a file\nDrop a file  inserts its path as a string literal"
                 }
             },
             {
                 "box": {
                     "id": "obj-attrs",
-                    "linecount": 7,
+                    "linecount": 8,
                     "maxclass": "comment",
                     "numinlets": 1,
                     "numoutlets": 0,
-                    "patching_rect": [ 460.0, 348.0, 400.0, 100.0 ],
+                    "patching_rect": [ 460.0, 312.0, 358.0, 114.0 ],
                     "text": "Attributes\n@file  a text file, absolute or in the Max search path:\n  loaded with @autoload, written with @autowrite\n@theme, @fontsize, @tabwidth, and a color attribute per role\n@wrap, @linenumbers, @titlebar, @matchbrackets, @autoclose\n@blink, @blinkduration  flash what was sent\n@completion, @readonly, @scrollspeed\nThe text is also saved in the patcher; a found @file wins on load."
                 }
             }

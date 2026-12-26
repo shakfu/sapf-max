@@ -18,6 +18,7 @@
 #include "jgraphics.h"
 #include "jpatcher_api.h"
 
+#include "mxcode/core/buttons.h"
 #include "mxcode/core/chars.h"
 #include "mxcode/core/completion.h"
 #include "mxcode/core/editor.h"
@@ -97,6 +98,7 @@ struct State {
 	int clicks = 0;
 	unsigned click_t = 0;
 	double click_x = 0, click_y = 0;
+	int hover_action = 0, pressed_action = 0; /* title bar buttons */
 	bool autoscroll = false; /* scroll_clock armed */
 };
 
@@ -132,6 +134,12 @@ class Language {
 	virtual std::string title_right();
 	virtual std::string title_name();
 	virtual std::string hint();
+
+	/* Title bar buttons, also listed in the context menu in place of Save and
+	 * Load. Default: none. `action` runs on the main thread, after the event
+	 * that chose it. */
+	virtual std::vector<Action> actions() { return {}; }
+	virtual void action(int id) {}
 
 	/* Status bar text (needs Spec::statusbar). Empty: the message of the first
 	 * mark on the caret line. */
@@ -201,6 +209,9 @@ t_class *register_class(const Spec &s); /* from ext_main */
 
 t_mxcode *find_box(long id); /* null once freed */
 void redraw(t_mxcode *x);
+void queue_action(t_mxcode *x, int id); /* calls Language::action later */
+/* undo: the change can be undone, and the caret keeps its offset. Else as if just loaded. */
+void replace_text(t_mxcode *x, const std::string &text, bool undo = true);
 
 /* Picks the span for `mode`, flashes it, expands a snippet or calls
  * Language::emit. */
@@ -226,6 +237,7 @@ void ensure_metrics(t_mxcode *x);
 Geom geometry(t_mxcode *x, double w, double h);
 Geom sync_layout(t_mxcode *x); /* layout updated to the last known size */
 void view_size(t_mxcode *x, t_object *patcherview);
+std::vector<Button> title_buttons(t_mxcode *x, const Geom &g);
 t_jrgba color(t_mxcode *x, int role, double alpha_mul = 1);
 void after_edit(t_mxcode *x);
 void after_move(t_mxcode *x);
