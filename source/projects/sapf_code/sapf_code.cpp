@@ -69,5 +69,6 @@ void ext_main(void *r) {
 	s.statusbar = true;
 	s.snippets = true;
 	s.color_attrs[RoleMeta] = "symbolcolor";
+	s.color_labels[RoleMeta] = "Symbol Color";
 	register_class(s);
 }

@@ -142,5 +142,6 @@ void ext_main(void *r) {
 	s.interrupt_text = "interrupted";
 	s.chars = kSapfChars;
 	s.color_attrs[RoleMeta] = "symbolcolor"; /* as sapf_code */
+	s.color_labels[RoleMeta] = "Symbol Color";
 	register_class(s);
 }
